@@ -1,11 +1,15 @@
 import type {
   AssessmentRecord,
+  CvePage,
+  CveSummary,
   DashboardAnalytics,
   DashboardSummary,
   DemoTarget,
   Finding,
   ModuleInfo,
   Target,
+  TargetCreatePayload,
+  TargetOptions,
   ValidationStatus,
 } from "./types";
 
@@ -124,15 +128,8 @@ export const api = {
   demoTargets: () => request<DemoTarget[]>("/api/demo-targets"),
 
   targets: () => request<Target[]>("/api/targets"),
-  createTarget: (payload: {
-    name: string;
-    base_url: string;
-    model: string;
-    api_key_env: string;
-    timeout: number;
-    max_requests: number;
-    allow_network: boolean;
-  }) =>
+  targetOptions: () => request<TargetOptions>("/api/target-options"),
+  createTarget: (payload: TargetCreatePayload) =>
     request<{ id: number }>("/api/targets", {
       method: "POST",
       body: JSON.stringify(payload),
@@ -202,6 +199,16 @@ export const api = {
     anchor.click();
     URL.revokeObjectURL(url);
   },
+
+  cves: (filters: Record<string, string | undefined> = {}) => {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(filters)) {
+      if (value) params.set(key, value);
+    }
+    const query = params.toString();
+    return request<CvePage>(`/api/cves${query ? `?${query}` : ""}`);
+  },
+  cveSummary: () => request<CveSummary>("/api/cves/summary"),
 
   dashboardSummary: () => request<DashboardSummary>("/api/dashboard/summary"),
   dashboardAnalytics: () =>

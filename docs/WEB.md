@@ -49,6 +49,12 @@ React SPA (frontend/)  ──fetch──▶  FastAPI (nulltrace.web.api)
 - The stored report JSON is the canonical artifact; human review patches
   both the findings table and the stored report, so downloads always
   reflect review state.
+- The **AI CVE Catalogue** page (`/app/cves`, `GET /api/cves*`) serves a
+  static NVD snapshot packaged with the backend
+  (`nulltrace.intel.cve_catalogue`). It is read-only reference data,
+  separate from the assessment pipeline and the database, and the backend
+  makes no network request to serve it. See
+  [AI_CVE_CATALOGUE.md](AI_CVE_CATALOGUE.md).
 
 ## Security posture
 
@@ -68,9 +74,28 @@ React SPA (frontend/)  ──fetch──▶  FastAPI (nulltrace.web.api)
 - **Downloads** are generated from database content; no user-supplied
   file paths are ever read. The SPA static file handler resolves paths
   and refuses anything outside the dist directory.
-- **Input validation:** pydantic schemas bound every field; base URLs
-  go through the same strict `validate_base_url` as the CLI (private,
-  reserved, link-local addresses rejected; validation is offline).
+- **Input validation:** pydantic schemas bound every field; a target is
+  turned into the same validated definition the CLI reads from a target
+  file, so endpoints get the same checks (HTTPS except explicit
+  localhost; private, reserved and link-local addresses rejected;
+  validation is offline). A web request can never make the server read a
+  local file (`system_prompt_file` is CLI-only).
+- **Real-assistant targets:** OpenAI-compatible, Anthropic, Ollama and
+  custom HTTP endpoints, with an optional system prompt, automatic
+  instrumentation and declared markers (see
+  [REAL_TARGETS.md](REAL_TARGETS.md)). The system prompt is stored in the
+  database and is not returned by the targets listing.
+- **Credential variables:** a target sends the value of the variable it
+  names to the endpoint its creator chose. Variables starting with
+  `NULLTRACE_` are always refused. Set
+  `NULLTRACE_TARGET_ENV_ALLOWLIST` to restrict the names, and bind each
+  name to the host it belongs to (`OPENAI_API_KEY@api.openai.com`) so an
+  allowed key cannot be pointed at a server a user controls. The policy is
+  checked when a target is registered and again when an assessment starts.
+- **Private networks:** targets on private addresses are refused unless
+  the operator sets `NULLTRACE_ALLOW_PRIVATE_TARGETS=1` *and* the target
+  opts in. Explicit localhost is allowed without it (local-first tool);
+  cloud-metadata addresses are always refused.
 - **Error disclosure:** assessment failures are stored redacted;
   stack traces are never returned to the client.
 
@@ -85,5 +110,6 @@ Until then, treat the dashboard as a single-operator local tool.
 ## Environment variables
 
 See `.env.example`. Summary: `NULLTRACE_DB_PATH`,
-`NULLTRACE_FRONTEND_DIST`, `NULLTRACE_API_TOKEN`, plus whichever API-key
-variables your targets name.
+`NULLTRACE_FRONTEND_DIST`, `NULLTRACE_API_TOKEN`,
+`NULLTRACE_ALLOW_PRIVATE_TARGETS`, `NULLTRACE_TARGET_ENV_ALLOWLIST`, plus
+whichever API-key variables your targets name.

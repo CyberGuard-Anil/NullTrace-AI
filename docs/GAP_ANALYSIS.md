@@ -1,5 +1,8 @@
 # Industry-readiness gap analysis — baseline v0.4.0 (2026-11-06)
 
+> **Historical document.** It describes the 0.5.0 milestone and is kept unchanged as a record. For what changed afterwards (real-assistant adapters, detection rules, probe corpus v1.1) see
+> [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) and [CHANGELOG.md](../CHANGELOG.md).
+
 Independently verified against the codebase (not the docs) before this
 milestone's implementation work began. Status column is updated as the
 work lands; anything not completed in this milestone stays listed as a

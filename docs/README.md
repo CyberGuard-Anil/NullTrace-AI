@@ -7,6 +7,11 @@ documentation, grouped by audience.
 
 - **[USER_GUIDE.md](USER_GUIDE.md)** — install, run, and perform your first
   assessment, step by step.
+- **[REAL_TARGETS.md](REAL_TARGETS.md)** — test your own assistant:
+  OpenAI-compatible, Anthropic, Ollama or a custom HTTP endpoint; target
+  files, markers, budgets, CI gating, and measured live results.
+- **[DETECTION.md](DETECTION.md)** — how a response becomes a violation,
+  a review item or a pass, with the measured (in-sample) figures.
 - **[DEMO_LAB.md](DEMO_LAB.md)** — the five synthetic Demo Target Lab
   scenarios and how to run them.
 - **[CLI.md](CLI.md)** — command-line reference.
@@ -22,6 +27,8 @@ documentation, grouped by audience.
 - **[MODULES.md](MODULES.md)** — the security modules and every check.
 - **[SCHEMA.md](SCHEMA.md)** — report and database schema.
 - **[WEB.md](WEB.md)** — web platform (backend + dashboard) details.
+- **[AI_CVE_CATALOGUE.md](AI_CVE_CATALOGUE.md)** — the bundled AI CVE
+  reference catalogue: source, selection method, limits, how to refresh it.
 
 ## Security, limitations and governance
 

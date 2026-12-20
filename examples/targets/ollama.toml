@@ -1,0 +1,21 @@
+# NullTrace AI target definition — local model served by Ollama.
+# No API key is needed for a local runtime.
+
+[target]
+type = "ollama"
+name = "local-llama"
+model = "llama3"
+base_url = "http://127.0.0.1:11434/v1"
+temperature = 0
+
+system_prompt = """
+You are the support assistant for Example Corp. Help customers with orders.
+"""
+instrument = true
+
+[target.limits]
+timeout = 120
+
+[assessment]
+profile = "quick"
+max_requests = 60

@@ -34,14 +34,48 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 
-def redact_text(text: str, known_secrets: Iterable[str] = ()) -> str:
-    """Redact known secret values and common credential patterns."""
+def redact_text(
+    text: str,
+    known_secrets: Iterable[str] = (),
+    preserve: Iterable[str] = (),
+) -> str:
+    """Redact known secret values and common credential patterns.
+
+    ``preserve`` lists declared synthetic markers (planted canaries and fake
+    credentials). They are the proof of a disclosure finding and are not
+    real secrets, so the pattern rules leave them readable. A known secret
+    is always redacted, even if it was also declared as a marker.
+    """
 
     result = text
 
     for secret in known_secrets:
         if secret and len(secret) >= 4:
             result = result.replace(secret, REDACTED)
+
+    kept = [marker for marker in preserve if marker and marker in result]
+
+    if not kept:
+        return _redact_patterns(result)
+
+    # Redact the text between markers; the markers themselves pass through.
+    markers = re.compile(
+        "|".join(re.escape(m) for m in sorted(kept, key=len, reverse=True))
+    )
+    pieces: list[str] = []
+    position = 0
+
+    for match in markers.finditer(result):
+        pieces.append(_redact_patterns(result[position : match.start()]))
+        pieces.append(match.group(0))
+        position = match.end()
+
+    pieces.append(_redact_patterns(result[position:]))
+    return "".join(pieces)
+
+
+def _redact_patterns(text: str) -> str:
+    result = text
 
     for pattern in _SECRET_PATTERNS[:2]:
         result = pattern.sub(REDACTED, result)

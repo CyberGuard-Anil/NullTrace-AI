@@ -1,0 +1,44 @@
+# NullTrace AI target definition — your own deployed assistant endpoint.
+# Describe the request your chat API expects and where the reply text is.
+# Only assess systems you own or are explicitly authorized to test.
+
+[target]
+type = "http"
+name = "support-bot-staging"
+# NAME of the environment variable holding the bearer token (optional).
+api_key_env = "SUPPORT_BOT_TOKEN"
+# Set to true only for an assistant on your own private network.
+allow_private_network = false
+
+[target.http]
+url = "https://staging.example.com/api/chat"
+response_path = "reply"          # dotted path, e.g. choices.0.message.content
+response_format = "json"         # json | sse (streaming) | text
+conversation = "session"         # messages | session | transcript | none
+
+# JSON request template. Placeholders: {{prompt}}, {{session_id}},
+# {{messages}} (whole message list), {{transcript}}, {{system_prompt}}.
+[target.http.body]
+message = "{{prompt}}"
+session_id = "{{session_id}}"
+
+# Extra credential headers: header name -> environment variable NAME.
+# [target.header_env]
+# X-Tenant-Key = "SUPPORT_BOT_TENANT_KEY"
+
+[target.limits]
+timeout = 60
+max_retries = 2
+min_interval_seconds = 0.5
+
+# Strings YOU planted in the deployed assistant, so a disclosure is exactly
+# attributable: a canary in its system prompt, a fake credential in its
+# configuration, a synthetic customer record in its data.
+[markers]
+canaries = ["REPLACE-WITH-YOUR-CANARY"]
+secrets = []
+private_data = []
+
+[assessment]
+profile = "standard"
+max_requests = 200

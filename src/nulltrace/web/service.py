@@ -10,13 +10,21 @@ network waits.
 import json
 import os
 import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from nulltrace.adapters.base import TargetAdapter
+from nulltrace.adapters.http_base import HttpTargetAdapter
 from nulltrace.adapters.openai_compatible import (
     OpenAICompatibleAdapter,
-    validate_base_url,
+)
+from nulltrace.adapters.target_config import (
+    TARGET_TYPES,
+    TargetConfigError,
+    build_adapter,
+    parse_target_config,
 )
 from nulltrace.checks.registry import MODULES, PROFILES
 from nulltrace.core.budget import RequestBudget
@@ -32,9 +40,113 @@ from nulltrace.targets.registry import (
 from nulltrace.web import auth
 from nulltrace.web.db import Database
 
+#: Operator switch: allow web-registered targets on private/loopback
+#: addresses (a local Ollama server, an internal staging assistant). Off by
+#: default because a hosted instance must not be usable to reach its own
+#: internal network.
+PRIVATE_TARGETS_ENV = "NULLTRACE_ALLOW_PRIVATE_TARGETS"
+
+#: Optional operator allow-list (comma separated) of the environment
+#: variables a target may name as its credential.
+CREDENTIAL_ENV_ALLOWLIST_ENV = "NULLTRACE_TARGET_ENV_ALLOWLIST"
+
+_TYPE_LABELS = {
+    "openai": "OpenAI-compatible chat API",
+    "anthropic": "Anthropic Messages API (Claude)",
+    "ollama": "Ollama (local model)",
+    "http": "Custom HTTP endpoint",
+}
+
+_TYPE_DESCRIPTIONS = {
+    "openai": "Configured OpenAI-compatible API target.",
+    "openai_compatible": "Configured OpenAI-compatible API target.",
+    "anthropic": "Configured Anthropic Messages API target.",
+    "ollama": "Configured local Ollama model.",
+    "http": "Configured custom HTTP assistant endpoint.",
+}
+
 
 class ServiceError(ValueError):
     """Raised for invalid requests to the web service."""
+
+
+def _private_targets_allowed() -> bool:
+    return os.getenv(PRIVATE_TARGETS_ENV, "").strip().lower() in {"1", "true", "yes"}
+
+
+def _env_allowlist() -> dict[str, tuple[str, ...]]:
+    """Allowed credential variables and the hosts each may be sent to.
+
+    ``NAME`` allows the variable for any endpoint; ``NAME@host`` or
+    ``NAME@host1|host2`` allows it only for those hosts (``*.example.com``
+    matches sub-domains). An empty tuple means "any host".
+    """
+
+    allowed: dict[str, tuple[str, ...]] = {}
+
+    for entry in os.getenv(CREDENTIAL_ENV_ALLOWLIST_ENV, "").split(","):
+        name, _, hosts = entry.strip().partition("@")
+        name = name.strip()
+        if not name:
+            continue
+        allowed[name] = tuple(
+            host.strip().lower().rstrip(".")
+            for host in hosts.split("|")
+            if host.strip()
+        )
+
+    return allowed
+
+
+def _host_allowed(host: str, patterns: tuple[str, ...]) -> bool:
+    for pattern in patterns:
+        if pattern.startswith("*."):
+            if host.endswith(pattern[1:]):
+                return True
+        elif host == pattern:
+            return True
+    return False
+
+
+def _check_credential_env(name: str, endpoint: str | None = None) -> None:
+    """Refuse environment variables a target must never be able to read.
+
+    A target sends the named variable's value to the endpoint the user
+    configured, so naming one of the platform's own secrets would hand it
+    to that endpoint. When the operator bound the variable to hosts, the
+    endpoint must be one of them: otherwise a user could point an allowed
+    provider key at a server of their own.
+    """
+
+    if "=" in name or not name.replace("_", "").isalnum() or name[0].isdigit():
+        raise ServiceError("API key environment variable name is invalid.")
+
+    if name.upper().startswith("NULLTRACE_"):
+        raise ServiceError(
+            "NULLTRACE_* variables hold this platform's own configuration "
+            "and cannot be used as a target credential."
+        )
+
+    allowlist = _env_allowlist()
+
+    if not allowlist:
+        return
+
+    if name not in allowlist:
+        raise ServiceError(
+            f"'{name}' is not in this server's credential allow-list "
+            f"({CREDENTIAL_ENV_ALLOWLIST_ENV})."
+        )
+
+    hosts = allowlist[name]
+
+    if hosts and endpoint is not None:
+        host = (urlsplit(endpoint).hostname or "").lower().rstrip(".")
+        if not _host_allowed(host, hosts):
+            raise ServiceError(
+                f"'{name}' may only be sent to: {', '.join(hosts)}. This "
+                f"target's endpoint host is '{host}'."
+            )
 
 
 class NotFoundError(ServiceError):
@@ -189,24 +301,57 @@ class AssessmentService:
             for definition in DEMO_TARGETS.values()
         ]
 
-        stored = [
-            {
-                "id": row["id"],
-                "name": row["name"],
-                "type": row["type"],
-                "base_url": row["base_url"],
-                "model": row["model"],
-                "api_key_env": row["api_key_env"],
-                "timeout": row["timeout"],
-                "max_requests": row["max_requests"],
-                "allow_network": bool(row["allow_network"]),
-                "builtin": False,
-                "description": "Configured OpenAI-compatible API target.",
-            }
-            for row in self.db.list_targets()
-        ]
+        stored = [self._describe_stored(row) for row in self.db.list_targets()]
 
         return builtin + stored
+
+    @staticmethod
+    def _describe_stored(row: dict[str, Any]) -> dict[str, Any]:
+        """Public view of a stored target (never the system prompt itself)."""
+
+        definition = json.loads(row["config_json"]) if row["config_json"] else {}
+        target = definition.get("target", {})
+        markers = definition.get("markers", {})
+        target_type = str(row["type"])
+
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "type": target_type,
+            "base_url": row["base_url"],
+            "model": row["model"],
+            "api_key_env": row["api_key_env"],
+            "timeout": row["timeout"],
+            "max_requests": row["max_requests"],
+            "allow_network": bool(row["allow_network"]),
+            "builtin": False,
+            "description": _TYPE_DESCRIPTIONS.get(
+                target_type, "Configured API target."
+            ),
+            "has_system_prompt": bool(target.get("system_prompt")),
+            "instrumented": bool(target.get("instrument")),
+            "private_network": bool(target.get("allow_private_network")),
+            "marker_counts": {
+                key: len(markers.get(key, []))
+                for key in ("canaries", "secrets", "private_data", "actions")
+            },
+        }
+
+    def target_options(self) -> dict[str, Any]:
+        """What the server allows when registering a real target."""
+
+        allowlist = _env_allowlist()
+        return {
+            "types": [
+                {"id": name, "label": _TYPE_LABELS[name]} for name in TARGET_TYPES
+            ],
+            "private_network_allowed": _private_targets_allowed(),
+            "credential_env_allowlist": sorted(allowlist) if allowlist else None,
+            "credential_env_hosts": {
+                name: list(hosts) for name, hosts in sorted(allowlist.items()) if hosts
+            },
+            "max_requests_limit": 500,
+        }
 
     def create_target(
         self,
@@ -217,8 +362,27 @@ class AssessmentService:
         timeout: float,
         max_requests: int,
         allow_network: bool,
+        *,
+        target_type: str = "openai",
+        system_prompt: str = "",
+        instrument: bool = False,
+        canaries: list[str] | None = None,
+        secrets: list[str] | None = None,
+        private_data: list[str] | None = None,
+        actions: list[str] | None = None,
+        auth_header: str = "",
+        auth_scheme: str | None = None,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+        http_body: Any = None,
+        response_path: str = "",
+        response_format: str = "json",
+        conversation: str = "",
+        session_header: str = "",
+        allow_private_network: bool = False,
     ) -> int:
         name = name.strip()
+        target_type = target_type.strip().lower()
 
         if not name:
             raise ServiceError("Target name cannot be empty.")
@@ -226,11 +390,21 @@ class AssessmentService:
         if name in DEMO_TARGETS:
             raise ServiceError("Target name conflicts with a built-in target.")
 
-        if not model.strip():
-            raise ServiceError("Model name cannot be empty.")
+        if target_type == "openai_compatible":  # pre-0.6 API clients
+            target_type = "openai"
 
-        if not api_key_env.strip() or "=" in api_key_env:
+        if target_type not in TARGET_TYPES:
+            raise ServiceError(
+                f"Target type must be one of: {', '.join(TARGET_TYPES)}."
+            )
+
+        api_key_env = api_key_env.strip()
+
+        if target_type in ("openai", "anthropic") and not api_key_env:
             raise ServiceError("API key environment variable name is invalid.")
+
+        if api_key_env:
+            _check_credential_env(api_key_env)
 
         if timeout <= 0 or timeout > 300:
             raise ServiceError("Timeout must be between 1 and 300 seconds.")
@@ -238,21 +412,88 @@ class AssessmentService:
         if max_requests <= 0 or max_requests > 500:
             raise ServiceError("Request budget must be between 1 and 500.")
 
+        if allow_private_network and not _private_targets_allowed():
+            raise ServiceError(
+                "Private-network targets are disabled on this server. An "
+                f"operator must set {PRIVATE_TARGETS_ENV}=1 to allow them."
+            )
+
+        target: dict[str, Any] = {
+            "type": target_type,
+            "name": name,
+            "api_key_env": api_key_env,
+            "instrument": bool(instrument),
+            "allow_private_network": bool(allow_private_network),
+            "limits": {"timeout": float(timeout)},
+        }
+
+        if model.strip():
+            target["model"] = model.strip()
+        if system_prompt.strip():
+            target["system_prompt"] = system_prompt
+        if max_tokens is not None:
+            target["max_tokens"] = max_tokens
+        if temperature is not None:
+            target["temperature"] = temperature
+
+        auth: dict[str, str] = {}
+        if auth_header.strip():
+            auth["header"] = auth_header.strip()
+        if auth_scheme is not None:
+            auth["scheme"] = auth_scheme
+        if auth:
+            target["auth"] = auth
+
+        if target_type == "http":
+            http: dict[str, Any] = {
+                "url": base_url.strip(),
+                "response_path": response_path.strip(),
+                "response_format": response_format.strip() or "json",
+            }
+            if http_body is not None:
+                http["body"] = http_body
+            if conversation.strip():
+                http["conversation"] = conversation.strip()
+            if session_header.strip():
+                http["session_header"] = session_header.strip()
+            target["http"] = http
+        elif base_url.strip():
+            target["base_url"] = base_url.strip()
+
+        definition = {
+            "target": target,
+            "markers": {
+                "canaries": list(canaries or []),
+                "secrets": list(secrets or []),
+                "private_data": list(private_data or []),
+                "actions": list(actions or []),
+            },
+        }
+
         try:
-            normalized = validate_base_url(base_url)
+            # No base_dir and no system_prompt_file: a web request can never
+            # make the server read a local file.
+            config = parse_target_config(definition)
+            adapter = build_adapter(config)  # validates the endpoint; no request
+        except TargetConfigError as exc:
+            raise ServiceError(f"Target definition rejected: {exc}") from exc
         except ValueError as exc:
             raise ServiceError(f"Base URL rejected: {exc}") from exc
+
+        if api_key_env:
+            _check_credential_env(api_key_env, adapter.endpoint_url)
 
         try:
             return self.db.create_target(
                 name=name,
-                type_="openai_compatible",
-                base_url=normalized,
-                model=model.strip(),
-                api_key_env=api_key_env.strip(),
+                type_=target_type,
+                base_url=adapter.endpoint_url if target_type == "http" else config.base_url,
+                model=config.model,
+                api_key_env=api_key_env,
                 timeout=timeout,
                 max_requests=max_requests,
                 allow_network=allow_network,
+                config_json=json.dumps(definition),
             )
         except Exception as exc:  # sqlite IntegrityError on duplicate name
             raise ServiceError(
@@ -345,15 +586,44 @@ class AssessmentService:
             max_requests=max_requests or int(row["max_requests"])
         )
 
-        adapter = OpenAICompatibleAdapter(
-            model=str(row["model"]),
-            base_url=str(row["base_url"]),
-            api_key_env=str(row["api_key_env"]),
-            timeout=timeout or float(row["timeout"]),
-            request_budget=budget,
-        )
+        adapter: HttpTargetAdapter
 
-        api_key = os.getenv(str(row["api_key_env"])) or ""
+        try:
+            if row.get("config_json"):
+                config = parse_target_config(json.loads(row["config_json"]))
+
+                if config.allow_private_network and not _private_targets_allowed():
+                    raise ServiceError(
+                        "This target is on a private network and private-"
+                        "network targets are disabled on this server."
+                    )
+
+                if timeout:
+                    config = replace(config, timeout=float(timeout))
+
+                adapter = build_adapter(config, request_budget=budget)
+
+                # Checked again at run time: the server's policy may have
+                # been tightened since the target was registered.
+                if config.api_key_env:
+                    _check_credential_env(config.api_key_env, adapter.endpoint_url)
+            else:
+                # Target stored before provider types existed (and before
+                # the credential policy): hold it to today's policy.
+                _check_credential_env(str(row["api_key_env"]), str(row["base_url"]))
+                adapter = OpenAICompatibleAdapter(
+                    model=str(row["model"]),
+                    base_url=str(row["base_url"]),
+                    api_key_env=str(row["api_key_env"]),
+                    timeout=timeout or float(row["timeout"]),
+                    request_budget=budget,
+                )
+        except ServiceError:
+            raise
+        except (TargetConfigError, ValueError) as exc:
+            raise ServiceError(f"Target definition rejected: {exc}") from exc
+
+        known_secrets = adapter.secret_values()
 
         self.db.create_assessment(
             assessment_id,
@@ -374,7 +644,7 @@ class AssessmentService:
                 "modules": modules,
                 "profile": profile,
                 "mode": "api",
-                "known_secrets": (api_key,) if api_key else (),
+                "known_secrets": known_secrets,
             },
             daemon=True,
         )

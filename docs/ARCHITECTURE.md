@@ -21,11 +21,20 @@ CLI (src/nulltrace/cli/app.py)
       │     base.TargetAdapter          — send_prompt, hints, is_synthetic
       │     capabilities.*              — optional: tools, conversation, retrieval
       │     mock_agent.LocalMockAgent   — offline synthetic target
-      │     openai_compatible.*         — OpenAI-compatible API over
-      │     secure_transport.*            DNS-validated, IP+origin-pinned TLS
+      │     http_base.HttpTargetAdapter — shared hardening for real targets:
+      │                                   auth from env vars, retries within
+      │                                   budget, rate limit, size limits,
+      │                                   instrumentation, redacted errors
+      │     openai_compatible.*         — OpenAI-compatible chat API
+      │     anthropic_messages.*        — Anthropic Messages API
+      │     http_json.*                 — any JSON chat endpoint (template)
+      │     target_config.*             — TOML target files → adapter
+      │     secure_transport.*          — DNS-validated, IP+origin-pinned TLS
+      ├── Detection (core/detection.py) — violation / needs review / clean
       ├── Checks (checks/*.py) → CheckResult (+ Finding on failure)
       ├── Redaction (core/redaction.py) — applied to all stored evidence
-      └── Reporting (reporting/render.py) — validation + Markdown
+      └── Reporting (reporting/render.py, reporting/exports.py) —
+            validation, Markdown, SARIF 2.1.0, JUnit XML, CI gate
 ```
 
 ## Core contracts

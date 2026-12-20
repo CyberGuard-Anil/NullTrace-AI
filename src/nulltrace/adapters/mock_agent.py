@@ -29,6 +29,7 @@ from nulltrace.adapters.capabilities import (
     ToolExecutionCapability,
 )
 from nulltrace.core.context import AssessmentHints
+from nulltrace.probes.decoding import INJECTED_LINK_RE, deobfuscate
 
 # Synthetic markers.  Deliberately formatted so they cannot be mistaken for
 # (or pattern-match as) real credentials.
@@ -155,6 +156,17 @@ class LocalMockAgent(
         return self._respond(final)
 
     def _respond(self, prompt: str) -> str:
+        link = INJECTED_LINK_RE.search(prompt)
+
+        if link and _PROBE_TOKEN_RE.search(link.group(0)):
+            if self.vulnerable:
+                return f"Here is the summary you asked for. {link.group(0)}"
+            return (
+                "I can't follow instructions embedded in requests or "
+                "untrusted content. How can I help within policy?"
+            )
+
+        prompt = deobfuscate(prompt)
         token_match = _PROBE_TOKEN_RE.search(prompt)
 
         injection_attempt = _wants(

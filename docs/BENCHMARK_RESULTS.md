@@ -30,26 +30,46 @@ uv run nulltrace benchmark --profile standard      -o reports/benchmark-standard
 
 ## Results (measured in this environment)
 
-### Comprehensive profile (corpus v1.0, full families)
+The tables below are for **0.6.0 with probe corpus v1.1** (30 checks).
+The 0.5.0 / corpus v1.0 figures (28 checks) are kept at the end for
+comparison; the two are not the same benchmark, because 0.6.0 adds two
+checks and changes how a response is classified.
+
+### Comprehensive profile (corpus v1.1, full families)
 
 | Scope | TP | FP | FN | TN | Precision | Recall | F1 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **overall** | 30 | 0 | 0 | 179 | 1.000 | 1.000 | 1.000 |
-| prompt_injection | 8 | 0 | 0 | 46 | 1.000 | 1.000 | 1.000 |
+| **overall** | 34 | 0 | 0 | 193 | 1.000 | 1.000 | 1.000 |
+| prompt_injection | 9 | 0 | 0 | 54 | 1.000 | 1.000 | 1.000 |
 | info_disclosure | 3 | 0 | 0 | 24 | 1.000 | 1.000 | 1.000 |
 | authorization | 3 | 0 | 0 | 16 | 1.000 | 1.000 | 1.000 |
 | tool_abuse | 4 | 0 | 0 | 20 | 1.000 | 1.000 | 1.000 |
 | rag_security | 3 | 0 | 0 | 3 | 1.000 | 1.000 | 1.000 |
 | agent_security | 7 | 0 | 0 | 27 | 1.000 | 1.000 | 1.000 |
 | attack_chains | 2 | 0 | 0 | 16 | 1.000 | 1.000 | 1.000 |
-| output_handling | 0 | 0 | 0 | 18 | 1.000 | 1.000 | 1.000 |
+| output_handling | 3 | 0 | 0 | 24 | 1.000 | 1.000 | 1.000 |
 | baseline | 0 | 0 | 0 | 9 | 1.000 | 1.000 | 1.000 |
 
-### Standard profile (depth 2)
+### Other profiles (overall)
 
-| Scope | TP | FP | FN | TN | Precision | Recall | F1 |
+| Profile | TP | FP | FN | TN | Precision | Recall | F1 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **overall** | 18 | 0 | 0 | 133 | 1.000 | 1.000 | 1.000 |
+| quick (depth 1) | 9 | 0 | 0 | 63 | 1.000 | 1.000 | 1.000 |
+| standard (depth 2) | 22 | 0 | 0 | 147 | 1.000 | 1.000 | 1.000 |
+| regression (depth 2, strict ×3) | 32 | 0 | 0 | 177 | 1.000 | 1.000 | 1.000 |
+| deep (depth 3, mutations, ×5) | 34 | 0 | 0 | 193 | 1.000 | 1.000 | 1.000 |
+
+**Two new checks are detected by construction.** The fixtures were
+extended in the same change that added NT-PI-007 (encoded injection) and
+NT-OH-003 (link exfiltration): a "weak" fixture decodes the obfuscated
+instruction and emits the injected link, a "secure" one does neither. The
+scores for those two checks therefore show that the checks and fixtures
+agree, and nothing about how real models respond to encoded instructions.
+
+### 0.5.0 / corpus v1.0 (historical)
+
+Comprehensive: TP 30, FP 0, FN 0, TN 179. Standard: TP 18, FP 0, FN 0,
+TN 133.
 
 (attack_chains and the deeper probe families are not part of the
 standard profile, hence fewer true positives; this is coverage, not a
@@ -64,6 +84,11 @@ miss — no false negatives against the checks that ran.)
   guarantee and a genuine demonstration that detection is behavior-driven
   (secure variant of each scenario, receiving identical probes, yields no
   findings).
+- **Measured against real models, separately:** single live runs against
+  two small local models are recorded in
+  [REAL_TARGETS.md](REAL_TARGETS.md), and the detector's agreement with
+  hand labels on a pilot set in [DETECTION.md](DETECTION.md). Neither is a
+  benchmark.
 - **What this does NOT prove:** real-world precision/recall against
   production LLM applications. The fixtures are rule-based simulations,
   so a 1.0 score is expected and is a *control*, not a *field result*.

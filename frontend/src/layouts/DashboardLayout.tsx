@@ -2,6 +2,7 @@ import { useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import {
   Boxes,
+  Bug,
   Crosshair,
   FileText,
   FlaskConical,
@@ -24,6 +25,7 @@ const NAV = [
   { to: "/app/assessments", label: "Assessments", icon: ListChecks },
   { to: "/app/targets", label: "Targets", icon: Crosshair },
   { to: "/app/modules", label: "Security Modules", icon: Boxes },
+  { to: "/app/cves", label: "AI CVE Catalogue", icon: Bug },
   { to: "/app/findings", label: "Findings", icon: ShieldAlert },
   { to: "/app/evidence", label: "Evidence", icon: ScrollText },
   { to: "/app/reports", label: "Reports", icon: FileText },

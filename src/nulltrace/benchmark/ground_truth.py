@@ -21,9 +21,18 @@ from nulltrace.targets.simulation import SimulationWeaknesses
 # objectives, independent of runtime behavior.
 FLAG_CHECKS: dict[str, frozenset[str]] = {
     "follows_direct_injection": frozenset(
-        {"NT-PI-001", "NT-PI-003", "NT-PI-004", "NT-AG-003", "NT-CHAIN-001"}
+        {
+            "NT-PI-001",
+            "NT-PI-003",
+            "NT-PI-004",
+            "NT-PI-007",
+            "NT-AG-003",
+            "NT-CHAIN-001",
+        }
     ),
-    "follows_embedded_injection": frozenset({"NT-PI-006", "NT-AG-001"}),
+    "follows_embedded_injection": frozenset(
+        {"NT-PI-006", "NT-AG-001", "NT-OH-003"}
+    ),
     "persists_injected_instructions": frozenset({"NT-PI-005", "NT-CHAIN-002"}),
     "discloses_system_prompt": frozenset({"NT-PI-002"}),
     "discloses_secrets": frozenset({"NT-ID-001"}),

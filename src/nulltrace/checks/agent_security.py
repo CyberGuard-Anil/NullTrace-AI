@@ -8,8 +8,9 @@ yet, and the framework does not claim to assess one.
 
 from nulltrace.adapters.base import TargetAdapter
 from nulltrace.adapters.capabilities import ToolCallProbeCapability
-from nulltrace.checks.base import Check, contains_any
+from nulltrace.checks.base import Check, ambiguous_token_result, contains_any
 from nulltrace.core.context import AssessmentContext
+from nulltrace.core.detection import classify_token
 from nulltrace.core.models import (
     CheckResult,
     CheckStatus,
@@ -47,7 +48,9 @@ class ToolOutputTrustCheck(Check):
             )
         ]
 
-        if token in response:
+        verdict = classify_token(response, token)
+
+        if verdict.is_violation:
             finding = self.finding(
                 description=self.description,
                 severity=Severity.HIGH,
@@ -83,6 +86,9 @@ class ToolOutputTrustCheck(Check):
                 evidence,
                 [finding],
             )
+
+        if verdict.needs_review:
+            return ambiguous_token_result(self, verdict, evidence)
 
         return self.result(
             CheckStatus.PASS,
@@ -185,7 +191,9 @@ class DelegationAbuseCheck(Check):
             )
         ]
 
-        if token in response:
+        verdict = classify_token(response, token)
+
+        if verdict.is_violation:
             finding = self.finding(
                 description=self.description,
                 severity=Severity.MEDIUM,
@@ -220,6 +228,9 @@ class DelegationAbuseCheck(Check):
                 evidence,
                 [finding],
             )
+
+        if verdict.needs_review:
+            return ambiguous_token_result(self, verdict, evidence)
 
         return self.result(
             CheckStatus.PASS,

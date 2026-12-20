@@ -24,6 +24,8 @@ secrets/
 
 # ---- Web platform runtime data (user/assessment data) ----
 data/
+# ...but the AI CVE catalogue shipped inside the package is source, not runtime data.
+!src/nulltrace/intel/data/
 *.db
 *.db-wal
 *.db-shm
@@ -45,3 +47,6 @@ frontend/dist/
 *.swp
 .idea/
 .vscode/
+
+# ---- Maintainer tool caches (raw NVD API responses) ----
+.cache/

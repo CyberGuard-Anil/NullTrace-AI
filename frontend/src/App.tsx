@@ -8,6 +8,7 @@ import { Assessments } from "./pages/app/Assessments";
 import { AssessmentDetail } from "./pages/app/AssessmentDetail";
 import { Targets } from "./pages/app/Targets";
 import { Modules } from "./pages/app/Modules";
+import { Cves } from "./pages/app/Cves";
 import { Findings } from "./pages/app/Findings";
 import { FindingDetail } from "./pages/app/FindingDetail";
 import { EvidenceExplorer } from "./pages/app/Evidence";
@@ -33,6 +34,7 @@ export function App() {
           <Route path="assessments/:id" element={<AssessmentDetail />} />
           <Route path="targets" element={<Targets />} />
           <Route path="modules" element={<Modules />} />
+          <Route path="cves" element={<Cves />} />
           <Route path="findings" element={<Findings />} />
           <Route path="findings/:id" element={<FindingDetail />} />
           <Route path="evidence" element={<EvidenceExplorer />} />

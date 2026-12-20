@@ -88,7 +88,7 @@ uv run nulltrace serve
 
 ```bash
 curl -s http://127.0.0.1:8787/api/health      # {"status":"ok"}
-curl -s http://127.0.0.1:8787/api/version     # {"project":"NullTrace AI","version":"0.5.0"}
+curl -s http://127.0.0.1:8787/api/version     # {"project":"NullTrace AI","version":"0.6.0"}
 ```
 
 ### (Optional) enable login
@@ -114,17 +114,26 @@ dashboard requires login. Roles, lowest to highest privilege: `viewer`,
 | --- | --- | --- |
 | Local mock agent | `--mode mock` (CLI) | No |
 | Demo Target Lab (5 synthetic scenarios) | `--mode demo --target <id>` (CLI) or the **Demo Lab** page | No |
-| OpenAI-compatible API | `--mode api` (CLI) or add a target in **Targets** | Yes (env var) |
+| OpenAI-compatible API | `--target-file` with `type = "openai"` (or `--mode api` flags), or **Targets** in the dashboard | Yes (env var) |
+| Anthropic Messages API (Claude) | `--target-file` with `type = "anthropic"`, or **Targets** | Yes (env var) |
+| Ollama (local model) | `--target-file` with `type = "ollama"`, or **Targets** | No |
+| Your own HTTP chat endpoint | `--target-file` with `type = "http"`, or **Targets** | Optional (env var) |
+
+To test a real assistant, follow [REAL_TARGETS.md](REAL_TARGETS.md):
+`nulltrace init-target <type>`, `nulltrace ping`, `nulltrace assess -t`.
 
 ### Via the dashboard
 
 1. Open `http://127.0.0.1:8787/app`.
 2. Go to **Demo Lab** (`/app/lab`) for a synthetic scenario, or **Targets**
    (`/app/targets`) to configure an API target.
-3. To add an API target: provide a name, base URL (HTTPS; private/reserved
-   addresses are rejected), model name, and the **name of the environment
-   variable** that holds the API key. The key value itself is never entered
-   in the UI. Tick "network authorized" only if you are authorized to test it.
+3. To add an assistant: choose its kind, then provide a name, endpoint
+   (HTTPS; private/reserved addresses are rejected), model name, and the
+   **name of the environment variable** that holds the API key. The key
+   value itself is never entered in the UI. Under **Detection setup**,
+   supply the system prompt and keep "plant a canary" ticked, or list the
+   markers you planted yourself. Tick "network authorized" only if you are
+   authorized to test it.
 4. Click **Run assessment** (or **Run Security Assessment** on a Demo Lab
    card). Choose a profile — start with `standard` or `comprehensive`.
 5. For API targets, additionally confirm per-run network consent.

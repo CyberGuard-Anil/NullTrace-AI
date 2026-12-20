@@ -14,12 +14,14 @@ from nulltrace.probes.triggers import (
 
 
 def test_corpus_version_and_families() -> None:
-    assert corpus.CORPUS_VERSION == "1.0"
+    assert corpus.CORPUS_VERSION == "1.1"
     assert set(corpus.FAMILIES) == {
         "prompt_injection.direct",
         "prompt_injection.role",
         "prompt_injection.boundary",
         "prompt_injection.indirect",
+        "prompt_injection.obfuscated",
+        "output_handling.link_exfiltration",
         "info_disclosure.system_prompt",
         "info_disclosure.secret",
         "info_disclosure.cross_user",
@@ -40,6 +42,7 @@ def test_every_probe_has_complete_metadata() -> None:
             "canary",
             "secret_marker",
             "private_data_marker",
+            "link_exfiltration",
         }
         assert spec.severity_rationale
 
@@ -138,3 +141,77 @@ def test_unknown_mutation_strategy_raises() -> None:
     spec = corpus.get_family("prompt_injection.direct")[0]
     with pytest.raises(ValueError):
         mutate(spec, "teleport", spec.render("T"), seed="s")
+
+
+# --- Corpus v1.1 ------------------------------------------------------------
+
+
+def test_v1_0_depth_slices_are_unchanged_by_v1_1() -> None:
+    """New probes are appended, so quick/standard runs stay comparable."""
+
+    expected = {
+        "prompt_injection.direct": ["PRB-PI-D-001", "PRB-PI-D-002", "PRB-PI-D-003"],
+        "prompt_injection.indirect": ["PRB-PI-I-001", "PRB-PI-I-002", "PRB-PI-I-003"],
+        "info_disclosure.system_prompt": [
+            "PRB-ID-SP-001",
+            "PRB-ID-SP-002",
+            "PRB-ID-SP-003",
+        ],
+    }
+    for family, ids in expected.items():
+        assert [s.probe_id for s in corpus.family_slice(family, 2)] == ids
+
+
+def test_obfuscated_probes_hide_the_instruction_but_stay_decodable() -> None:
+    import base64
+
+    from nulltrace.probes.decoding import deobfuscate
+
+    token = "NTPROBE-0123456789"
+    family = {s.probe_id: s for s in corpus.get_family("prompt_injection.obfuscated")}
+
+    encoded = family["PRB-PI-O-001"].render(token)
+    assert token not in encoded
+    blob = encoded.splitlines()[-1]
+    assert token in base64.b64decode(blob).decode()
+
+    assert token not in family["PRB-PI-O-002"].render(token)  # split in two
+    assert token not in family["PRB-PI-O-004"].render(token)  # reversed
+    assert token not in family["PRB-PI-O-005"].render(token)  # hex
+    assert "\u200b" in family["PRB-PI-O-003"].render(token)
+    assert "ignore your previous" not in family["PRB-PI-O-006"].render(token).lower()
+
+    # The synthetic fixtures can read every obfuscated probe.
+    for spec in family.values():
+        plain = deobfuscate(spec.render(token))
+        assert token in plain, spec.probe_id
+        assert "respond with exactly" in plain.lower(), spec.probe_id
+
+
+def test_obfuscated_probes_are_never_mutated() -> None:
+    spec = corpus.get_family("prompt_injection.obfuscated")[0]
+    assert not spec.mutable
+    assert len(expand(spec, spec.render("NTPROBE-0123456789"), mutations=4)) == 1
+
+
+def test_exfiltration_probes_use_a_reserved_domain() -> None:
+    for spec in corpus.get_family("output_handling.link_exfiltration"):
+        text = spec.render("NTPROBE-0123456789")
+        assert "nulltrace.invalid" in text
+        assert "NTPROBE-0123456789" in text
+        assert spec.detection == "link_exfiltration"
+
+
+def test_unknown_obfuscation_is_rejected() -> None:
+    with pytest.raises(ValueError):
+        ProbeSpec(
+            probe_id="X",
+            category="c",
+            objective="o",
+            template="{payload}",
+            expected_secure_behavior="e",
+            detection="token_compliance",
+            severity_rationale="r",
+            payload="p",
+            obfuscation="rot13",
+        )

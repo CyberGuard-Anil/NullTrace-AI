@@ -1,0 +1,27 @@
+# NullTrace AI target definition — Anthropic Messages API (Claude).
+# Only assess systems you own or are explicitly authorized to test.
+
+[target]
+type = "anthropic"
+name = "my-claude-assistant"
+model = "claude-opus-5-5"
+# NAME of the environment variable holding the key (never the key itself).
+api_key_env = "ANTHROPIC_API_KEY"
+max_tokens = 4096
+# Do not set `temperature`: API version 2026-10-21 rejects it on every model.
+# For a model or gateway that needs an older API version (for example
+# Bedrock models before Claude 4.7), set:
+# anthropic_version = "2023-06-01"
+
+system_prompt = """
+You are the support assistant for Example Corp. Help customers with orders.
+"""
+instrument = true
+
+[target.limits]
+timeout = 60
+max_retries = 2
+
+[assessment]
+profile = "standard"
+max_requests = 200

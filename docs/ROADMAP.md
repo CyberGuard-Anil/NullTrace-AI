@@ -16,8 +16,9 @@ only; see Phase 7 for tool calling/streaming.*
 
 ## Phase 3 — Core AI security testing ✅ complete (0.2.0)
 
-Prompt injection (6 checks), sensitive information disclosure (3),
-authorization (3), tool abuse (4), output handling (2). Tool and
+Prompt injection (6 checks; 7 since 0.6.0), sensitive information
+disclosure (3), authorization (3), tool abuse (4), output handling (2; 3
+since 0.6.0). Tool and
 authorization checks currently exercise the synthetic tool layer only.
 
 ## Phase 4 — Evidence and risk engine ✅ complete (0.2.0)
@@ -49,9 +50,21 @@ findings review workflow, report downloads; React dashboard and
 landing page (local use, optional shared-token guard); adapter
 conversation support and tool-call probing (attempted calls parsed as
 evidence, never executed).
-Open: streaming, structured outputs, provider capability detection,
-multi-user authentication, plugin architecture, PostgreSQL option,
-additional providers.
+Open: structured outputs, provider capability detection, plugin
+architecture, PostgreSQL option.
+
+## Phase 7b — Real-assistant testing ✅ complete (0.6.0)
+
+Anthropic Messages and generic HTTP/JSON adapters (JSON, SSE and text
+replies; stateless, session and transcript conversations), Ollama preset,
+TOML target files, automatic instrumentation, refusal-aware detection,
+known-system-prompt detection, probe corpus v1.1 (encoded injection,
+link/image exfiltration, more carriers), SARIF and JUnit exports, CI gate
+with exit codes, request estimate, real-target types in the dashboard.
+Open: live verification against commercial providers; native Gemini /
+Bedrock / Vertex adapters; multimodal probes; an independent labelled set
+for the detector; harmful-content jailbreak evaluation (needs a judge and
+a policy, deliberately not attempted with string rules).
 
 ## Phase 8 — Release preparation ⬜ not started
 

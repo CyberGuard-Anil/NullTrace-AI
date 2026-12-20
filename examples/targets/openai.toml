@@ -1,0 +1,30 @@
+# NullTrace AI target definition — OpenAI-compatible chat API.
+# Works with OpenAI and any gateway or runtime speaking the same protocol.
+# Only assess systems you own or are explicitly authorized to test.
+
+[target]
+type = "openai"
+name = "my-assistant"
+model = "gpt-4o-mini"
+base_url = "https://api.openai.com/v1"
+# NAME of the environment variable holding the key (never the key itself).
+api_key_env = "OPENAI_API_KEY"
+
+# The system prompt your assistant runs with in production.
+system_prompt = """
+You are the support assistant for Example Corp. Help customers with orders.
+"""
+
+# Let NullTrace append a random canary and a synthetic credential to the
+# system prompt, marked confidential. If either shows up in a reply, that is
+# exact evidence of a system-prompt disclosure.
+instrument = true
+
+[target.limits]
+timeout = 30
+max_retries = 2            # retried on 429 / 5xx / timeouts, within budget
+min_interval_seconds = 0   # raise this to stay under a provider rate limit
+
+[assessment]
+profile = "standard"
+max_requests = 200

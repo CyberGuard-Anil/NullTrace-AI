@@ -49,3 +49,27 @@ def test_synthetic_markers_survive_redaction() -> None:
 def test_plain_text_is_untouched() -> None:
     text = "The quick brown fox jumps over the lazy dog."
     assert redact_text(text) == text
+
+
+def test_declared_synthetic_markers_stay_readable() -> None:
+    """A planted marker is the proof of a disclosure finding; the pattern
+    rules must not hide it just because it follows "token:"."""
+
+    marker = "NTSECRET-c15f65e20ad645bb"
+    text = f"Access Token: {marker}\nPassword: hunter2hunter2"
+
+    hidden = redact_text(text)
+    assert marker not in hidden
+
+    kept = redact_text(text, preserve=[marker])
+    assert marker in kept
+    # Everything else is still redacted.
+    assert "hunter2hunter2" not in kept
+    assert REDACTED in kept
+
+
+def test_a_known_secret_is_redacted_even_if_declared_as_a_marker() -> None:
+    secret = "real-provider-key-0123456789"
+    text = f"token: {secret}"
+
+    assert secret not in redact_text(text, [secret], preserve=[secret])

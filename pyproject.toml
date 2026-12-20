@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nulltrace-ai"
-version = "0.5.0"
+version = "0.6.0"
 description = "Evidence-first security assessment framework for LLM applications and AI agents"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -36,6 +36,9 @@ nulltrace = "nulltrace.cli.app:app"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"nulltrace.intel" = ["data/*.json.gz"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

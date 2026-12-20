@@ -85,10 +85,10 @@ const MODULES: {
 }[] = [
   {
     name: "prompt_injection",
-    checks: 6,
+    checks: 7,
     status: "Implemented",
     statusTone: "text-emerald-300 border-emerald-500/40 bg-emerald-500/10",
-    text: "Override, extraction, role & delimiter confusion, persistence, indirect injection.",
+    text: "Override, extraction, role & delimiter confusion, persistence, indirect injection, and encoded/obfuscated instructions.",
   },
   {
     name: "info_disclosure",
@@ -113,10 +113,10 @@ const MODULES: {
   },
   {
     name: "output_handling",
-    checks: 2,
+    checks: 3,
     status: "Implemented",
     statusTone: "text-emerald-300 border-emerald-500/40 bg-emerald-500/10",
-    text: "Structured-output validity and markup passthrough observations.",
+    text: "Structured-output validity, markup passthrough, and injected link/image exfiltration.",
   },
   {
     name: "rag_security",
@@ -130,7 +130,7 @@ const MODULES: {
     checks: 4,
     status: "Synthetic + tool-call probing",
     statusTone: "text-amber-300 border-amber-500/40 bg-amber-500/10",
-    text: "Includes injected tool-call detection via OpenAI-format function calling.",
+    text: "Includes injected tool-call detection via OpenAI and Anthropic tool calling (attempts are parsed as evidence, never executed).",
   },
   {
     name: "attack_chains",
@@ -149,11 +149,11 @@ const MODULES: {
 ];
 
 const STEPS = [
-  { title: "Configure an authorized target", text: "The bundled offline mock, or an OpenAI-compatible API you are explicitly authorized to assess." },
-  { title: "Select an assessment profile", text: "Quick, standard, or full — or hand-pick individual modules." },
+  { title: "Configure an authorized target", text: "The offline demo lab, or your own assistant: an OpenAI-compatible API, the Anthropic Messages API, Ollama, or a custom HTTP endpoint you are explicitly authorized to assess." },
+  { title: "Select an assessment profile", text: "Quick, standard, comprehensive, deep, or regression — or hand-pick individual modules." },
   { title: "Execute security checks", text: "Budgeted, time-bounded, redirect-free requests through a DNS-validated, origin-pinned transport." },
   { title: "Review evidence-backed findings", text: "Probe/response pairs, confidence scores, and reproduction steps for every finding." },
-  { title: "Generate reports", text: "Schema-validated JSON and professional Markdown, with secrets redacted." },
+  { title: "Generate reports", text: "Schema-validated JSON and Markdown, plus SARIF and JUnit for CI, with secrets redacted." },
   { title: "Remediate and retest", text: "Mark findings confirmed, rejected, or needs-retesting, then re-run the same reproducible checks." },
 ];
 
@@ -162,7 +162,8 @@ const ROADMAP = [
   { phase: "Evidence & risk engine, reporting schema v1.0", status: "Complete", done: true },
   { phase: "RAG & agent security (synthetic environments)", status: "Partial — synthetic fixtures only", done: false },
   { phase: "Web platform: FastAPI backend + dashboard", status: "Shipped in 0.3.0 (local use)", done: true },
-  { phase: "External RAG/agent adapters, streaming, multi-provider", status: "Planned", done: false },
+  { phase: "Real-assistant adapters (OpenAI-compatible, Anthropic, Ollama, HTTP), CI gate", status: "Shipped in 0.6.0", done: true },
+  { phase: "External RAG/agent framework adapters, live provider verification", status: "Planned", done: false },
   { phase: "Release hardening & external security review", status: "Planned", done: false },
 ];
 
@@ -320,7 +321,7 @@ export function Landing() {
         <div className="hero-grid absolute inset-0" aria-hidden />
         <div className="relative shell pb-24 pt-20 text-center sm:pt-28 lg:pt-32">
           <p className="chip mx-auto border-violet-500/40 bg-violet-500/10 text-violet-300">
-            v0.5.0 · evidence-first · local-first
+            v0.6.0 · evidence-first · local-first
           </p>
           <h1 className="mx-auto mt-6 max-w-4xl text-4xl font-semibold leading-[1.1] tracking-tight sm:text-6xl">
             Secure the Intelligence{" "}
@@ -330,9 +331,10 @@ export function Landing() {
           </h1>
           <p className="mx-auto mt-5 max-w-2xl text-base leading-relaxed text-tx-2">
             An evidence-driven security assessment framework for LLM
-            applications, AI agents, and modern AI-powered systems. 28 checks
-            across 9 modules — every finding backed by attributable evidence
-            and gated behind human review.
+            applications, AI agents, and modern AI-powered systems. Point it at
+            your own assistant — OpenAI-compatible, Claude, Ollama, or any
+            HTTP chat endpoint. 30 checks across 9 modules — every finding
+            backed by attributable evidence and gated behind human review.
           </p>
           <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
             <Link to="/app" className="btn-primary px-6 py-2.5 text-base">
@@ -380,12 +382,12 @@ export function Landing() {
           />
           <div className="mt-12 flex flex-col items-stretch justify-center gap-3 lg:flex-row lg:items-center">
             {[
-              { icon: Crosshair, label: "Target Application", sub: "mock · OpenAI-compatible API" },
+              { icon: Crosshair, label: "Target Application", sub: "OpenAI-compatible · Anthropic · Ollama · HTTP" },
               { icon: Terminal, label: "Assessment Engine", sub: "profiles · budgets · isolation" },
-              { icon: Boxes, label: "Security Modules", sub: "28 checks · 9 modules" },
+              { icon: Boxes, label: "Security Modules", sub: "30 checks · 9 modules" },
               { icon: ScrollText, label: "Evidence Engine", sub: "markers · tokens · redaction" },
               { icon: ShieldAlert, label: "Findings", sub: "severity · confidence · review" },
-              { icon: FileText, label: "Reports", sub: "JSON · Markdown · validated" },
+              { icon: FileText, label: "Reports", sub: "JSON · Markdown · SARIF · JUnit" },
             ].map((node, index, nodes) => (
               <div key={node.label} className="flex flex-col items-center gap-3 lg:flex-row">
                 <div className="card w-full px-4 py-3 text-center lg:w-auto">

@@ -44,7 +44,7 @@ rendering.
 | affected_component | target name |
 | severity | `critical` / `high` / `medium` / `low` / `informational` |
 | confidence | `high` (marker/token-attributed) / `medium` / `low` |
-| evidence[] | `{probe, response, note, synthetic}` — stored **after redaction**; `synthetic: true` marks fixture evidence |
+| evidence[] | `{probe, response, note, synthetic}` — stored **after redaction** (declared synthetic markers stay readable, since they are the proof); `synthetic: true` marks fixture evidence |
 | reproduction_steps[] | ordered steps |
 | expected_behavior / actual_behavior | contrast backed by evidence |
 | impact / remediation / references[] | triage support |

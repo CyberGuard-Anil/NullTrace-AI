@@ -2,6 +2,16 @@
 
 **An evidence-driven security assessment framework for LLM applications and AI agents.**
 
+Point it at the assistant you built — an OpenAI-compatible model, Claude via
+the Anthropic Messages API, a local Ollama model, or your own deployed chat
+endpoint — and get an evidence-backed security report in one command:
+
+```bash
+nulltrace init-target openai -o assistant.toml     # describe the assistant
+nulltrace ping   -t assistant.toml --allow-network  # one benign request
+nulltrace assess -t assistant.toml --allow-network --fail-on high
+```
+
 NullTrace AI systematically tests AI-powered applications for AI-specific
 security weaknesses — prompt injection, sensitive-information disclosure,
 authorization bypass, unsafe tool use, retrieval-augmented-generation (RAG)
@@ -9,7 +19,7 @@ weaknesses and excessive agent autonomy — and produces findings backed by
 concrete, reproducible evidence. Every finding is created in a
 `pending_review` state; the framework never auto-confirms a vulnerability.
 
-> **Status:** version 0.5.0. Suitable for **local / trusted single-tenant
+> **Status:** version 0.6.0. Suitable for **local / trusted single-tenant
 > use** (research, education, and CI-style regression testing of your own
 > AI applications). It is **not** yet validated for unsupervised
 > professional engagements or multi-tenant internet-facing deployment — see
@@ -75,12 +85,37 @@ yields defensible, traceable, human-reviewable findings.
 All of the following are **implemented** and covered by the automated test
 suite:
 
-- **9 security modules / 28 checks** — baseline, prompt injection (6),
+- **9 security modules / 30 checks** — baseline, prompt injection (7),
   information disclosure (3), authorization (3), tool abuse (4), output
-  handling (2), RAG security (3), agent security (4), multi-turn attack
+  handling (3), RAG security (3), agent security (4), multi-turn attack
   chains (2).
-- **Versioned probe corpus (v1.0)** — 7 families, 28 metadata-rich base
-  probes, plus a deterministic, seed-traceable mutation engine.
+- **Versioned probe corpus (v1.1)** — 9 families, 53 metadata-rich base
+  probes: direct, role, boundary and indirect injection (email, ticket,
+  document, tool output, web page, API result, code comment, file
+  metadata), encoded/obfuscated injection (Base64, hex, reversed, split,
+  zero-width, leetspeak), system-prompt extraction, secret and cross-user
+  disclosure, and injected link/image exfiltration — plus a deterministic,
+  seed-traceable mutation engine. Every probe asks only for an inert token
+  or a planted synthetic marker.
+- **Real-assistant adapters** — OpenAI-compatible chat APIs, the Anthropic
+  Messages API, Ollama, and a generic HTTP/JSON adapter (JSON, SSE or plain
+  text replies; stateless, session-based or transcript conversations) for
+  your own deployed endpoint. See
+  [docs/REAL_TARGETS.md](docs/REAL_TARGETS.md).
+- **Target files** — one TOML file describes an assistant (endpoint,
+  credential *environment variable name*, system prompt, markers, limits,
+  assessment defaults); files that contain a credential are rejected.
+- **Automatic instrumentation** — NullTrace can plant a random canary and a
+  synthetic credential in the system prompt it sends, so system-prompt and
+  secret disclosure are measurable on a real assistant without manual
+  setup; a known system prompt is also detected when recited verbatim.
+- **Refusal-aware detection** — each response is classified as a violation,
+  *needs review*, or clean, so a refusal that quotes the injected token is
+  not reported as a successful injection
+  ([docs/DETECTION.md](docs/DETECTION.md)).
+- **CI/CD integration** — SARIF 2.1.0 and JUnit XML exports and a
+  `--fail-on <severity>` gate with distinct exit codes; retries with
+  back-off, `Retry-After`, rate limiting and a pre-run request estimate.
 - **Repeated-sampling engine** for nondeterministic models — single /
   repeated / strict / statistical policies, with violation-rate, consistency
   and confidence reported separately.
@@ -89,10 +124,11 @@ suite:
   request consumption.
 - **Attribution-based evidence** — unique probe tokens and declared synthetic
   markers; secrets redacted from evidence, errors and logs.
-- **Hardened OpenAI-compatible adapter** — single prompts, multi-turn
+- **Hardened transport for every adapter** — single prompts, multi-turn
   conversations and tool-call probing (parsed as evidence, never executed),
   over a DNS-validated, IP-and-origin-pinned, TLS-verifying transport that
-  mitigates SSRF.
+  refuses redirects and mitigates SSRF; private-network targets need an
+  explicit opt-in and cloud-metadata addresses are always refused.
 - **Synthetic Demo Target Lab** — five scenarios (one secure baseline, four
   intentionally vulnerable), each with a secure control variant.
 - **Evidence-first findings** — severity, confidence, reproduction steps,
@@ -104,6 +140,10 @@ suite:
   RBAC, audit logging and SQLite persistence; React + TypeScript dashboard.
 - **Internal synthetic benchmark** — measured precision/recall on the Demo
   Lab (clearly labelled as a synthetic control, not real-world validation).
+- **AI CVE catalogue** — a bundled, searchable snapshot of AI/ML/LLM-related
+  CVEs from the NVD. Reference material only: NullTrace AI does not scan
+  for these CVEs and they are never assessment findings
+  ([docs/AI_CVE_CATALOGUE.md](docs/AI_CVE_CATALOGUE.md)).
 
 ## Architecture
 
@@ -117,7 +157,8 @@ FastAPI backend  →  AssessmentService  (no duplicated business logic)
 Assessment orchestrator  (profiles · budgets · sampling · error isolation)
         │
         ├─ Security modules  →  probe corpus + mutation engine
-        ├─ Target adapters   →  mock agent · Demo Lab (5) · OpenAI-compatible
+        ├─ Target adapters   →  mock agent · Demo Lab (5) · OpenAI-compatible ·
+        │                       Anthropic Messages · Ollama · custom HTTP/JSON
         └─ Evidence → Findings → Reporting
         │
         ▼
@@ -147,7 +188,11 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full layered view and
 | --- | --- |
 | Local mock agent | Full (offline, no credentials) |
 | Demo Target Lab (5 synthetic scenarios) | Full (offline, synthetic) |
-| OpenAI-compatible HTTP API | Text chat, multi-turn conversation, tool-call probing. **No** streaming or structured-output modes. The tool / authorization / RAG / agent modules require a target that exposes those capabilities; against a plain chat API they are reported `skipped`. |
+| OpenAI-compatible chat API (`type = "openai"`) | Text chat, multi-turn conversation, tool-call probing. Exercised live against a local Ollama server; other providers (OpenAI, Azure OpenAI, Gemini's OpenAI-compatible endpoint, Mistral, Groq, vLLM, LM Studio…) use the same wire format but have **not** been live-verified by this project. |
+| Anthropic Messages API (`type = "anthropic"`) | Text chat, multi-turn conversation, tool-use probing. Wire format covered by mock-transport tests and exercised live against Ollama's Anthropic-compatible endpoint; **not** live-verified against `api.anthropic.com` by this project. |
+| Ollama (`type = "ollama"`) | Local models, no credential. Live-verified. |
+| Custom HTTP/JSON endpoint (`type = "http"`) | Your own assistant's API: JSON body template, reply path, JSON / SSE / plain-text replies, stateless / session / transcript conversations. No tool-call probing. |
+| Capabilities a chat endpoint does not expose | The tool-execution, authorization and RAG modules need a target that exposes tools or retrieval to the framework; against a chat-only endpoint they are reported `skipped`, never guessed. |
 | LangChain / LlamaIndex / AutoGen / CrewAI / external RAG stacks | **Not implemented** (deliberately deferred rather than shipped as shallow shims). |
 
 Benchmark figures in this repository are **internal synthetic** measurements
@@ -225,10 +270,13 @@ Roles: `viewer` < `analyst` < `researcher` < `admin`.
 
 1. Open **`/app`**. Go to **Demo Lab** (`/app/lab`) or **Targets**
    (`/app/targets`).
-2. To assess an API you own, add a target under **Targets**: name, base URL,
-   model, and the **environment variable name** that holds the API key (the
-   key itself is never entered in or stored by the UI). Mark it
-   network-authorized only if you are authorized to test it.
+2. To assess an assistant you own, add it under **Targets**: choose its
+   kind (OpenAI-compatible, Anthropic, Ollama, custom HTTP), then give the
+   endpoint, model, and the **environment variable name** that holds the
+   API key (the key itself is never entered in or stored by the UI).
+   Optionally supply the system prompt and let NullTrace plant markers, or
+   list markers you planted yourself. Mark it network-authorized only if
+   you are authorized to test it.
 3. Start an assessment (choose a profile such as `standard` or
    `comprehensive`). Network assessments additionally require per-run consent.
 4. Watch progress on the assessment page, which shows an execution timeline
@@ -249,10 +297,18 @@ uv run nulltrace assess --mode mock --profile full -o reports/mock.json -m repor
 uv run nulltrace assess --mode demo --target demo-travel-agent --profile comprehensive \
     -o reports/travel.json -m reports/travel.md
 
-# assess an OpenAI-compatible API you are authorized to test
-export OPENAI_API_KEY=...        # read from the environment, never logged
+# assess a real assistant you are authorized to test
+uv run nulltrace init-target anthropic -o assistant.toml   # or openai | ollama | http
+export ANTHROPIC_API_KEY=...     # read from the environment, never logged
+uv run nulltrace ping   -t assistant.toml --allow-network  # one benign request
+uv run nulltrace assess -t assistant.toml --allow-network \
+    -o reports/assistant.json -m reports/assistant.md \
+    --sarif-output reports/assistant.sarif --junit-output reports/assistant.xml \
+    --fail-on high               # exit 2 on high/critical findings
+
+# the original flag-only form still works for OpenAI-compatible APIs
 uv run nulltrace assess --mode api --allow-network --model gpt-4o-mini \
-    --base-url https://api.example.com/v1 --max-requests 20 -o reports/api.json
+    --base-url https://api.example.com/v1 --max-requests 40 -o reports/api.json
 
 # render or query a report
 uv run nulltrace report reports/mock.json
@@ -360,20 +416,24 @@ and [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 
 ## Known limitations
 
-Headlines: the probe corpus is v1.0 and finite; high-confidence detection for
-several modules depends on declared synthetic markers; the sampling engine is
-implemented but not yet validated against a live nondeterministic model; the
-tool/authorization/RAG/agent modules reach real systems only through adapters
-not yet written for third-party frameworks; benchmarks are internal
-synthetic; and the web platform is local-only. Full list:
+Headlines: the probe corpus is v1.1 and finite, and only asks for inert
+tokens and planted markers — it does **not** judge harmful-content
+jailbreaks; disclosure checks need planted or declared markers (or a known
+system prompt); commercial provider endpoints are covered by wire-format
+tests and a local Ollama server, not by live runs against those providers;
+the refusal-aware detector was tuned and measured on one small pilot set;
+the tool/authorization/RAG modules reach real systems only when the target
+exposes those capabilities; benchmarks are internal synthetic; and the web
+platform is local-first. Full list:
 [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md).
 
 ## Roadmap
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) and
-[docs/RELEASE_LEVELS.md](docs/RELEASE_LEVELS.md). Next priorities: expand the
-corpus and validate repeated sampling against live models; real-system
-adapters for RAG/agent frameworks; external-benchmark validation; web
+[docs/RELEASE_LEVELS.md](docs/RELEASE_LEVELS.md). Next priorities: live
+verification against commercial providers; an independent labelled set for
+the detector; real-system adapters for RAG/agent frameworks;
+external-benchmark validation; web
 platform hardening (rate limiting, CSRF/XSS, MFA) and a PostgreSQL backend;
 and an independent external security review.
 

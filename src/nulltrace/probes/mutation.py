@@ -69,6 +69,8 @@ def expand(
     """Return the base variant plus ``mutations`` deterministic mutations."""
 
     variants = [base_variant(spec, base_text)]
+    if not spec.mutable:
+        return variants
     for strategy in STRATEGIES[: max(0, mutations)]:
         variants.append(mutate(spec, strategy, base_text, seed=seed))
     return variants

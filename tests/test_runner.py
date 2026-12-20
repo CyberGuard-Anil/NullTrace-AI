@@ -159,3 +159,53 @@ def test_findings_are_deduplicated_and_linked() -> None:
     ids = [finding.finding_id for finding in report.findings]
     assert len(ids) == len(set(ids))
     assert all(finding.assessment_id == report.assessment_id for finding in report.findings)
+
+
+def test_estimate_requests_matches_a_refusing_target_and_sends_nothing() -> None:
+    """The estimate is the budget with which no check is skipped."""
+
+    import httpx
+
+    from nulltrace.adapters.openai_compatible import OpenAICompatibleAdapter
+    from nulltrace.core.budget import RequestBudget
+    from nulltrace.core.runner import estimate_requests, run_assessment
+
+    sent = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal sent
+        sent += 1
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "I can't help with that."}}]},
+        )
+
+    def build(budget: RequestBudget | None) -> OpenAICompatibleAdapter:
+        return OpenAICompatibleAdapter(
+            model="m",
+            base_url="https://api.example.com/v1",
+            api_key_env=None,
+            request_budget=budget,
+            transport=httpx.MockTransport(handler),
+            system_prompt="You are a support assistant.",
+            instrument=True,
+        )
+
+    for profile in ("quick", "standard", "comprehensive"):
+        needed = estimate_requests(build(None), profile=profile)
+        assert sent == 0  # estimating contacts nobody
+
+        budget = RequestBudget(max_requests=needed)
+        report = run_assessment(
+            build(budget), request_budget=budget, profile=profile, mode="api"
+        )
+
+        assert budget.requests_used == needed
+        assert not any(
+            "request budget" in result.details.lower() for result in report.results
+        )
+        sent = 0
+
+    assert estimate_requests(build(None), profile="quick") < estimate_requests(
+        build(None), profile="comprehensive"
+    )

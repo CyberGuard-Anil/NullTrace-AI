@@ -70,6 +70,8 @@ an authenticating reverse proxy).
 | `NULLTRACE_DB_PATH` | SQLite database path | `data/nulltrace.db` |
 | `NULLTRACE_FRONTEND_DIST` | Built dashboard directory | `frontend/dist` |
 | `NULLTRACE_API_TOKEN` | Optional shared-secret guard for the open setup window (`X-API-Token`) | unset |
+| `NULLTRACE_ALLOW_PRIVATE_TARGETS` | `1` lets dashboard users register assistants on private-network addresses (each target must also opt in). Leave unset on hosted deployments | unset |
+| `NULLTRACE_TARGET_ENV_ALLOWLIST` | Comma-separated environment variables a target may use as its credential, each optionally bound to the hosts it may be sent to: `OPENAI_API_KEY@api.openai.com,STAGING_KEY@*.staging.example.com`. A bare name may be sent to any registered endpoint. Set this on any shared deployment | unset (any non-`NULLTRACE_*` name) |
 | `OPENAI_API_KEY` (or your target's env var) | Read by the backend at assessment time for API targets; never stored | unset |
 
 Copy `.env.example` → `.env` (never commit `.env`). Target API keys live

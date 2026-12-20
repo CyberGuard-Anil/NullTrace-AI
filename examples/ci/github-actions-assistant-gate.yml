@@ -1,0 +1,62 @@
+# Example GitHub Actions workflow: assess your assistant on every pull
+# request and fail the build on high-severity findings.
+#
+# Copy to .github/workflows/ in the repository that owns the assistant,
+# commit a target file (see `nulltrace init-target`), and add the API key as
+# a repository secret. Only assess systems you own or are authorized to test.
+#
+# Each run sends real requests to the endpoint named in the target file and
+# is billed by that provider. `max_requests` in the target file bounds it.
+
+name: assistant-security
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write   # upload SARIF to code scanning
+
+jobs:
+  nulltrace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # Install NullTrace AI from the repository you obtained it from.
+      - name: Install NullTrace AI
+        run: pip install "git+https://github.com/CyberGuard-Anil/NullTrace-AI.git"
+
+      - name: Assess the assistant
+        env:
+          # The target file names this variable; the value never enters a file.
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          nulltrace assess \
+            --target-file security/assistant.toml \
+            --allow-network \
+            --profile regression \
+            --output reports/assistant.json \
+            --markdown-output reports/assistant.md \
+            --sarif-output reports/assistant.sarif \
+            --junit-output reports/assistant.xml \
+            --fail-on high
+
+      - name: Upload SARIF to code scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: reports/assistant.sarif
+
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nulltrace-reports
+          path: reports/

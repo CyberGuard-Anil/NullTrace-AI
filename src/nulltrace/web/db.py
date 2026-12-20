@@ -126,6 +126,17 @@ class Database:
                         f"ALTER TABLE assessments ADD COLUMN {column} "
                         "TEXT NOT NULL DEFAULT ''"
                     )
+            # Additive migration: the full target definition (provider type,
+            # system prompt, declared markers). Rows created before it keep
+            # an empty value and are treated as plain OpenAI-compatible.
+            target_columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(targets)")
+            }
+            if "config_json" not in target_columns:
+                conn.execute(
+                    "ALTER TABLE targets ADD COLUMN config_json "
+                    "TEXT NOT NULL DEFAULT ''"
+                )
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=10.0)
@@ -148,14 +159,15 @@ class Database:
         timeout: float,
         max_requests: int,
         allow_network: bool,
+        config_json: str = "",
     ) -> int:
         with self._connect() as conn:
             cursor = conn.execute(
                 """
                 INSERT INTO targets
                     (name, type, base_url, model, api_key_env, timeout,
-                     max_requests, allow_network, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     max_requests, allow_network, created_at, config_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     name,
@@ -167,6 +179,7 @@ class Database:
                     max_requests,
                     1 if allow_network else 0,
                     utc_now_iso(),
+                    config_json,
                 ),
             )
             row_id = cursor.lastrowid

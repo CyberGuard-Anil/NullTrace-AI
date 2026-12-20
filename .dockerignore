@@ -21,3 +21,7 @@ report
 examples
 *.md
 !README.md
+
+# Maintainer tooling and its raw NVD cache (the built catalogue ships inside src/).
+.cache
+scripts

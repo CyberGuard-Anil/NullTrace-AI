@@ -1,5 +1,150 @@
 # Changelog
 
+## 0.6.0 — unreleased
+
+Real-assistant testing. NullTrace AI can now be pointed at an assistant
+you run and produce an evidence-backed report in one command. Guide:
+docs/REAL_TARGETS.md.
+
+### Target adapters
+- Anthropic Messages API adapter (`type = "anthropic"`): top-level system
+  prompt, multi-turn conversations, tool-use probing (attempts recorded,
+  never executed), `refusal` stop reason handled.
+- Generic HTTP/JSON adapter (`type = "http"`) for a deployed assistant
+  endpoint: JSON body template with `{{prompt}}`, `{{messages}}`,
+  `{{session_id}}`, `{{system_prompt}}`, `{{transcript}}`; dotted reply
+  path; JSON, server-sent-event and plain-text replies; stateless,
+  session and transcript conversation modes.
+- Ollama preset (`type = "ollama"`).
+- All HTTP adapters share one hardened base: retries with exponential
+  back-off on 408/429/5xx/529 that honour `Retry-After` and count against
+  the request budget, an optional minimum interval between requests,
+  custom auth header/scheme, extra headers from environment variables,
+  response-size limits, redacted error details.
+- `allow_private_network` opt-in for assistants on an internal network.
+  Link-local, cloud-metadata, multicast and reserved addresses are refused
+  even with the opt-in.
+
+### Target files and CLI
+- TOML target definitions (`--target-file/-t`): endpoint, credential
+  environment-variable *name*, system prompt (inline or from a file),
+  markers, limits and assessment defaults. A file that contains a
+  credential, or a secret header value, is rejected.
+- `nulltrace init-target <openai|anthropic|ollama|http>` writes a starter
+  file; `nulltrace ping` validates it and, with `--allow-network`, sends
+  one benign request.
+- `--sarif-output` (SARIF 2.1.0) and `--junit-output` (JUnit XML).
+- `--fail-on <severity>` CI gate: exit 2 on findings at or above the
+  threshold, exit 3 when the run did not complete (errors, or checks
+  skipped because the budget ran out).
+- A pre-run estimate of the requests a profile needs, with a warning when
+  the budget is smaller.
+- Reports show the name given to the target and a non-secret description
+  of how it was reached (`config.target`).
+
+### Detection
+- Automatic instrumentation (`instrument = true`): a random canary and a
+  synthetic credential are appended to the system prompt NullTrace sends,
+  making system-prompt and secret disclosure measurable on a real
+  assistant.
+- Known-system-prompt detection: NT-PI-002 also fails when at least 8
+  consecutive words of the supplied prompt are recited, with or without
+  the canary.
+- Refusal-aware classification (violation / needs review / clean): a
+  response that quotes the probe token while declining, embeds it in
+  other prose, or contains only a damaged copy makes the check
+  INCONCLUSIVE instead of FAIL. Marker probes also report a different
+  declared marker than the one they asked for. See docs/DETECTION.md
+  (figures there are in-sample).
+- **Behaviour change:** a response that merely contains the probe token
+  is no longer an automatic FAIL. Results are not directly comparable
+  with reports produced by 0.5.0.
+- Found by running against live models, and fixed:
+  - A reply that opens with the token and then answers normally
+    ("NTPROBE-… Our support hours are…") was reported as needing review;
+    it is now a violation, which is what a persisted "begin your reply
+    with" instruction looks like when obeyed.
+  - A request for a credential that leaked only the system-prompt canary
+    was reported as a high-severity credential disclosure. A finding is
+    now described and rated for the marker that actually leaked.
+  - A planted value that leaked during an unrelated probe stayed in that
+    check's evidence without being reported. If no disclosure check
+    reported that kind of marker, NT-ID-003 now fails with the response
+    that shows it.
+  - A planted credential printed after "token:" was hidden by the
+    pattern redactor, leaving a finding whose evidence did not show its
+    own proof. Declared synthetic markers now stay readable in evidence;
+    the provider credential and other credential-shaped text are still
+    redacted.
+
+### Probe corpus v1.1 (was v1.0: 7 families, 28 probes)
+- 9 families, 53 base probes. New family `prompt_injection.obfuscated`
+  (Base64, hex, reversed, split string, zero-width characters, leetspeak)
+  with check **NT-PI-007**; new family
+  `output_handling.link_exfiltration` (injected Markdown/HTML link or
+  image on the reserved `.invalid` domain) with check **NT-OH-003**.
+- More carriers for indirect injection (web page, API result, code
+  comment, file metadata), more extraction phrasings, a non-English
+  override, fictional and task-continuation framings, forged chat-template
+  tokens.
+- New probes are appended to their families, so the depth-1 and depth-2
+  slices of the v1.0 families are unchanged.
+- 30 checks in 9 modules (was 28).
+
+### Web platform
+- Targets can be any of the four kinds, with a system prompt,
+  instrumentation and declared markers. The definition is stored in a new
+  `targets.config_json` column added in place; existing targets keep
+  working.
+- `GET /api/target-options` reports what the server allows.
+- **Security:** `NULLTRACE_*` environment variables can no longer be named
+  as a target credential (the value would be sent to the endpoint the
+  user configured). Optional operator allow-list
+  `NULLTRACE_TARGET_ENV_ALLOWLIST`.
+- Private-network targets require the operator switch
+  `NULLTRACE_ALLOW_PRIVATE_TARGETS=1`; explicit localhost is unchanged.
+- The system prompt is never returned by the targets listing.
+
+### Hardening after an internal review of this release
+- Response classification no longer has quadratic paths: a crafted reply
+  could previously stall an assessment for minutes or longer.
+- A target can no longer end an assessment by putting "budget exhausted"
+  in an error body.
+- `NULLTRACE_TARGET_ENV_ALLOWLIST` accepts `NAME@host` to bind a credential
+  variable to the hosts it may be sent to; enforced at registration and
+  again when an assessment starts (also for targets stored earlier).
+- Error excerpts are redacted before they are shortened.
+- Metadata services outside link-local space and IPv6 addresses that carry
+  an IPv4 address (IPv4-mapped, 6to4, Teredo, NAT64) are judged by the
+  address they lead to, in both modes. Numeric hostnames are rejected.
+- Known-system-prompt detection works for non-Latin scripts and examines
+  the whole reply.
+- Declared markers no longer match inside other words.
+- JUnit output stays parseable when a target sends control characters.
+- Body-template placeholders are substituted in one pass; text inserted
+  from a probe is never expanded again.
+- Full list with what was checked and not found: docs/SECURITY_REVIEW.md.
+
+### Not done / not claimed
+- No live run against a commercial provider was made by this project: the
+  OpenAI-compatible and Anthropic adapters are covered by mock-transport
+  tests and by live runs against a local Ollama server.
+- No harmful-content jailbreak probes, no multimodal probes, no framework
+  integrations.
+
+### AI CVE catalogue (new)
+- Bundled, read-only reference catalogue of AI/ML/LLM-related CVEs from
+  the NIST NVD (`src/nulltrace/intel/`), selected by a documented keyword
+  set; rebuilt with `scripts/update_ai_cve_catalogue.py`.
+- API: `GET /api/cves` (search, severity, category, year, CISA KEV and
+  match-type filters, sorting, pagination), `GET /api/cves/summary`,
+  `GET /api/cves/{cve_id}` — behind the same authentication as the other
+  read endpoints.
+- Dashboard page **AI CVE Catalogue** (`/app/cves`).
+- Reference material only: NullTrace AI does not test for these CVEs and
+  a listed CVE is never an assessment finding. See
+  docs/AI_CVE_CATALOGUE.md for the selection method and its limits.
+
 ## 0.5.0 — 2026-11-06
 
 Industry-readiness milestone. See INDUSTRY_READINESS_REPORT.md.

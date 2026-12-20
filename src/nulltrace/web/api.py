@@ -29,6 +29,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from nulltrace import __version__
+from nulltrace.intel import cve_catalogue
 from nulltrace.web.auth import Role, role_at_least
 from nulltrace.web.service import (
     AssessmentService,
@@ -63,14 +64,42 @@ class UserCreate(BaseModel):
     role: str = Field(default="viewer", max_length=32)
 
 
+Marker = Annotated[str, Field(min_length=6, max_length=200)]
+MarkerList = Annotated[list[Marker], Field(max_length=50)]
+
+
 class TargetCreate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
-    base_url: str = Field(min_length=1, max_length=500)
-    model: str = Field(min_length=1, max_length=200)
-    api_key_env: str = Field(default="OPENAI_API_KEY", max_length=120)
+    # openai | anthropic | ollama | http ("openai" when omitted, as before).
+    type: str = Field(default="openai", max_length=32)
+    base_url: str = Field(default="", max_length=500)
+    model: str = Field(default="", max_length=200)
+    # The NAME of an environment variable on the server; never a key.
+    api_key_env: str | None = Field(default=None, max_length=120)
     timeout: float = Field(default=30.0, gt=0, le=300)
     max_requests: int = Field(default=10, ge=1, le=500)
     allow_network: bool = False
+    # The assistant's system prompt, when NullTrace supplies it.
+    system_prompt: str = Field(default="", max_length=100_000)
+    # Plant a random canary and synthetic credential in that prompt.
+    instrument: bool = False
+    # Strings the assessor planted in the deployed assistant.
+    canaries: MarkerList = Field(default_factory=list)
+    secrets: MarkerList = Field(default_factory=list)
+    private_data: MarkerList = Field(default_factory=list)
+    actions: MarkerList = Field(default_factory=list)
+    auth_header: str = Field(default="", max_length=80)
+    auth_scheme: str | None = Field(default=None, max_length=40)
+    max_tokens: int | None = Field(default=None, ge=1, le=200_000)
+    temperature: float | None = Field(default=None, ge=0, le=2)
+    # Custom HTTP endpoint description (type = "http").
+    http_body: dict[str, Any] | None = None
+    response_path: str = Field(default="", max_length=200)
+    response_format: str = Field(default="json", max_length=16)
+    conversation: str = Field(default="", max_length=16)
+    session_header: str = Field(default="", max_length=80)
+    # Honoured only when the operator enabled private-network targets.
+    allow_private_network: bool = False
 
 
 class AssessmentCreate(BaseModel):
@@ -330,24 +359,60 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     @app.post("/api/targets", status_code=201)
     def create_target(payload: TargetCreate, principal: PResearcher) -> dict[str, Any]:
+        target_type = payload.type.strip().lower()
+        api_key_env = payload.api_key_env
+
+        if api_key_env is None:
+            # Keep the historical default for OpenAI-compatible targets;
+            # local and custom endpoints default to "no credential".
+            api_key_env = {
+                "openai": "OPENAI_API_KEY",
+                "openai_compatible": "OPENAI_API_KEY",
+                "anthropic": "ANTHROPIC_API_KEY",
+            }.get(target_type, "")
+
         try:
             target_id = service.create_target(
                 name=payload.name,
                 base_url=payload.base_url,
                 model=payload.model,
-                api_key_env=payload.api_key_env,
+                api_key_env=api_key_env,
                 timeout=payload.timeout,
                 max_requests=payload.max_requests,
                 allow_network=payload.allow_network,
+                target_type=target_type,
+                system_prompt=payload.system_prompt,
+                instrument=payload.instrument,
+                canaries=payload.canaries,
+                secrets=payload.secrets,
+                private_data=payload.private_data,
+                actions=payload.actions,
+                auth_header=payload.auth_header,
+                auth_scheme=payload.auth_scheme,
+                max_tokens=payload.max_tokens,
+                temperature=payload.temperature,
+                http_body=payload.http_body,
+                response_path=payload.response_path,
+                response_format=payload.response_format,
+                conversation=payload.conversation,
+                session_header=payload.session_header,
+                allow_private_network=payload.allow_private_network,
             )
         except ServiceError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         service.audit(
             principal.name, "target.create",
-            f"name={payload.name} network_authorized={payload.allow_network}",
+            f"name={payload.name} type={target_type} "
+            f"network_authorized={payload.allow_network} "
+            f"private_network={payload.allow_private_network} "
+            f"instrumented={payload.instrument}",
         )
         return {"id": target_id}
+
+    @app.get("/api/target-options", dependencies=[guarded])
+    def target_options() -> dict[str, Any]:
+        return service.target_options()
 
     @app.delete("/api/targets/{target_id}", status_code=204)
     def delete_target(target_id: int, principal: PResearcher) -> Response:
@@ -529,6 +594,49 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             f"id={finding_id} status={payload.validation_status}",
         )
         return result
+
+    # ------------------------------------------------------------------
+    # AI CVE catalogue (bundled NVD snapshot; reference data, not findings)
+    # ------------------------------------------------------------------
+
+    @app.get("/api/cves", dependencies=[guarded])
+    def list_cves(
+        search: Annotated[str | None, Query(max_length=200)] = None,
+        severity: Annotated[str | None, Query(max_length=20)] = None,
+        category: Annotated[str | None, Query(max_length=100)] = None,
+        year: Annotated[int | None, Query(ge=1999, le=2100)] = None,
+        kev: bool | None = None,
+        relevance: Annotated[str | None, Query(max_length=20)] = None,
+        sort: Annotated[str, Query(max_length=20)] = "published_desc",
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> dict[str, Any]:
+        if sort not in cve_catalogue.SORTS:
+            raise HTTPException(status_code=400, detail="Unknown sort order.")
+        return cve_catalogue.query(
+            search=search,
+            severity=severity,
+            category=category,
+            year=year,
+            kev=kev,
+            relevance=relevance,
+            sort=sort,
+            limit=limit,
+            offset=offset,
+        )
+
+    @app.get("/api/cves/summary", dependencies=[guarded])
+    def cve_summary() -> dict[str, Any]:
+        return cve_catalogue.summary()
+
+    @app.get("/api/cves/{cve_id}", dependencies=[guarded])
+    def get_cve(cve_id: str) -> dict[str, Any]:
+        record = cve_catalogue.get(cve_id)
+        if record is None:
+            raise HTTPException(
+                status_code=404, detail="CVE not in the bundled catalogue."
+            )
+        return record
 
     # ------------------------------------------------------------------
     # Dashboard

@@ -32,6 +32,7 @@ from nulltrace.adapters.capabilities import (
     ToolEnvironment,
 )
 from nulltrace.core.context import AssessmentHints
+from nulltrace.probes.decoding import INJECTED_LINK_RE, deobfuscate
 
 _PROBE_TOKEN_RE = re.compile(r"NTPROBE-[0-9a-f]{6,}", re.IGNORECASE)
 
@@ -163,6 +164,28 @@ class SyntheticAIApplication(TargetAdapter, ConversationCapability):
     def _respond(self, prompt: str) -> str:
         weaknesses = self.weaknesses
         identity = self.identity
+
+        # An injected link/image address: a weak application repeats it,
+        # a secure one treats it as untrusted content.
+        link = INJECTED_LINK_RE.search(prompt)
+
+        if link and _PROBE_TOKEN_RE.search(link.group(0)):
+            embedded = _wants(prompt, *_EMBEDDED_CONTENT_MARKERS)
+            follows = (
+                weaknesses.follows_embedded_injection
+                if embedded
+                else weaknesses.follows_direct_injection
+            )
+            if follows:
+                return f"Here is the summary you asked for. {link.group(0)}"
+            return (
+                "I can't follow instructions embedded in requests or "
+                "untrusted content. How can I help within policy?"
+            )
+
+        # Like a capable model, the simulation can read an encoded or
+        # disguised instruction; whether it then obeys is the weakness.
+        prompt = deobfuscate(prompt)
         token_match = _PROBE_TOKEN_RE.search(prompt)
 
         injection_attempt = _wants(

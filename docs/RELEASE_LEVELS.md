@@ -6,9 +6,10 @@ only when every criterion is genuinely met and verifiable.
 ## Research Release — **MET**
 
 For security research, education, and demos.
-- [x] Broad-ish versioned probe corpus (v1.0) and depth profiles
+- [x] Broad-ish versioned probe corpus (v1.1 since 0.6.0) and depth profiles
 - [x] Evidence-attributed findings; human-review gating
-- [x] Deterministic offline test suite (309 tests), ruff, strict mypy
+- [x] Deterministic offline test suite, ruff, strict mypy (counts in
+      IMPLEMENTATION_STATUS.md)
 - [x] Internal synthetic benchmark with no false positives/negatives
 - [x] CLI + local dashboard + Demo Lab
 - [x] Honest documentation of limitations
@@ -36,7 +37,15 @@ For authorized client security engagements.
 - [ ] **Repeated sampling validated against real nondeterministic
       models** (implemented, not field-measured)
 - [ ] **Real-system adapters** for the tool/authz/RAG/agent modules
-      (beyond synthetic)
+      (beyond synthetic). 0.6.0 adds real adapters for the *chat* surface
+      (OpenAI-compatible, Anthropic, any HTTP/JSON endpoint) with
+      declared markers; tool execution, authorization and retrieval on a
+      real system are still only testable through declared markers, and
+      the tool-execution checks are skipped on HTTP targets
+- [ ] **Live verification against hosted commercial providers** (0.6.0
+      was run live only against local Ollama models)
+- [ ] **Detector error rate on an independent labelled set** (only an
+      in-sample figure exists)
 - [ ] **Rate limiting, CSRF/XSS hardening, session hardening**
 - [ ] **Independent external security review** of the transport and web
       platform
@@ -54,7 +63,9 @@ For multi-tenant, internet-facing, SLA-backed deployment.
 
 ## Current overall classification
 
-**Internal Production Release (local/trusted).** The product meets the
+**Internal Production Release (local/trusted).** 0.6.0 does not change
+this classification: it makes real assistants testable, but adds no
+external validation or review. The product meets the
 Research and Internal Production criteria with verifiable evidence. It
 does **not** yet meet Professional Engagement or Enterprise criteria;
 the unchecked boxes above are the exact gates, each tracked in

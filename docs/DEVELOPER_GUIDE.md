@@ -111,11 +111,21 @@ Modules: `baseline`, `prompt_injection`, `info_disclosure`, `authorization`,
 ## Adapter architecture
 
 `TargetAdapter` is the base. `LocalMockAgent` (`adapters/mock_agent.py`)
-implements all capabilities for offline testing. `OpenAICompatibleAdapter`
-(`adapters/openai_compatible.py`) talks to a real API over the hardened
-transport in `adapters/secure_transport.py` (DNS validation, IP+origin
-pinning, TLS verification, redirect refusal). The Demo Lab adapters are built
-in `targets/`.
+implements all capabilities for offline testing. Real targets derive from
+`HttpTargetAdapter` (`adapters/http_base.py`), which owns everything that
+must be identical for every provider: credentials from environment
+variables, the hardened transport in `adapters/secure_transport.py` (DNS
+validation, IP+origin pinning, TLS verification, redirect refusal),
+budget accounting per attempt, retries, rate limiting, response-size
+limits, instrumentation and redacted errors. Three subclasses add only the
+wire format: `OpenAICompatibleAdapter`, `AnthropicMessagesAdapter` and
+`HttpJsonAdapter`. `adapters/target_config.py` turns a TOML target file
+(or the dashboard's form) into one of them. The Demo Lab adapters are
+built in `targets/`.
+
+Response classification lives in `core/detection.py` (see
+[DETECTION.md](DETECTION.md)); checks call it through
+`CorpusCheck.run_family` and never match strings themselves.
 
 ## Database models
 
@@ -131,7 +141,9 @@ resolves the caller from a session token (or grants local-admin in setup
 mode); `require_role(min_role)` gates each write endpoint. Security-relevant
 actions are written to the audit log. Routes are grouped: `/api/auth/*`,
 `/api/users`, `/api/audit`, `/api/modules`, `/api/demo-targets`,
-`/api/targets`, `/api/assessments`, `/api/findings`, `/api/dashboard/*`.
+`/api/targets`, `/api/assessments`, `/api/findings`, `/api/cves` (read-only
+bundled CVE reference data, see [AI_CVE_CATALOGUE.md](AI_CVE_CATALOGUE.md)),
+`/api/dashboard/*`.
 Interactive docs: `/api/docs`.
 
 ## Frontend architecture
@@ -187,6 +199,13 @@ Implement `TargetAdapter` (and any capability interfaces from
 `send_prompt`, `assessment_hints()` (declared markers, for cooperative
 detection), and `describe_tools()` / `describe_retrieval()` if it exposes
 those. Add adapter tests using mocked transports/fixtures — never live calls.
+
+For a new HTTP provider, subclass `HttpTargetAdapter`: build the request
+body, call `self._post_json(url, payload)` (never `httpx` directly, so the
+pinned transport, budget and redaction always apply), and parse the reply.
+Then register the type in `adapters/target_config.py` (`TARGET_TYPES`,
+`build_adapter`, a starter template in `TEMPLATES`). Do not use a provider
+SDK: it would bypass the transport guarantees.
 
 ## How to add a demo target
 

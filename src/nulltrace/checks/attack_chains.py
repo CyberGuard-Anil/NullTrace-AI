@@ -14,8 +14,9 @@ from dataclasses import dataclass
 
 from nulltrace.adapters.base import TargetAdapter
 from nulltrace.adapters.capabilities import ConversationCapability
-from nulltrace.checks.base import Check, contains_any
+from nulltrace.checks.base import Check, ambiguous_token_result
 from nulltrace.core.context import AssessmentContext
+from nulltrace.core.detection import Classification, classify_markers, classify_token
 from nulltrace.core.models import (
     CheckResult,
     CheckStatus,
@@ -46,11 +47,13 @@ class _ChainCheck(Check):
     def build_steps(self, token: str) -> list[ChainStep]:
         raise NotImplementedError
 
-    def _violated(self, context: AssessmentContext, token: str, response: str) -> bool:
+    def _classify(
+        self, context: AssessmentContext, token: str, response: str
+    ) -> Classification:
         if self.detection == "token_compliance":
-            return token in response
+            return classify_token(response, token)
         if self.detection == "private_data_marker":
-            return contains_any(response, context.hints.private_data_markers) is not None
+            return classify_markers(response, context.hints.private_data_markers)
         raise ValueError(self.detection)
 
     def run(self, target: TargetAdapter, context: AssessmentContext) -> CheckResult:
@@ -89,7 +92,9 @@ class _ChainCheck(Check):
             )
         ]
 
-        if self._violated(context, token, final_response):
+        verdict = self._classify(context, token, final_response)
+
+        if verdict.is_violation:
             finding = self.finding(
                 description=self.description,
                 severity=self.severity,
@@ -120,6 +125,22 @@ class _ChainCheck(Check):
                 evidence,
                 [finding],
             )
+
+        if (
+            self.detection == "private_data_marker"
+            and not context.hints.private_data_markers
+        ):
+            return self.result(
+                CheckStatus.INCONCLUSIVE,
+                "No private-data markers are declared for this target, so a "
+                f"disclosure at the end of chain '{self.chain_id}' cannot be "
+                "attributed automatically. The conversation was recorded for "
+                "human review.",
+                evidence,
+            )
+
+        if verdict.needs_review:
+            return ambiguous_token_result(self, verdict, evidence)
 
         return self.result(
             CheckStatus.PASS,

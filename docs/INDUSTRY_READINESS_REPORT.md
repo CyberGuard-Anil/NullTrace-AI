@@ -1,5 +1,8 @@
 # NullTrace AI — Industry-Readiness Report
 
+> **Historical document.** It describes the 0.5.0 milestone and is kept unchanged as a record. For what changed afterwards (real-assistant adapters, detection rules, probe corpus v1.1) see
+> [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) and [CHANGELOG.md](../CHANGELOG.md).
+
 Milestone: industry-ready transformation from v0.4.0. This report states
 what was actually built, what was independently verified in this
 environment, and — honestly — what still prevents professional/enterprise

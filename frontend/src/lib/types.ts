@@ -101,6 +101,38 @@ export interface AssessmentRecord {
   report?: Report | null;
 }
 
+export type TargetType = "openai" | "anthropic" | "ollama" | "http";
+export type MarkerKind = "canaries" | "secrets" | "private_data" | "actions";
+
+export interface TargetOptions {
+  types: { id: TargetType; label: string }[];
+  private_network_allowed: boolean;
+  credential_env_allowlist: string[] | null;
+  credential_env_hosts?: Record<string, string[]>;
+  max_requests_limit: number;
+}
+
+export interface TargetCreatePayload {
+  name: string;
+  type: TargetType;
+  base_url: string;
+  model: string;
+  api_key_env: string;
+  timeout: number;
+  max_requests: number;
+  allow_network: boolean;
+  system_prompt?: string;
+  instrument?: boolean;
+  canaries?: string[];
+  secrets?: string[];
+  private_data?: string[];
+  actions?: string[];
+  http_body?: Record<string, unknown>;
+  response_path?: string;
+  response_format?: string;
+  allow_private_network?: boolean;
+}
+
 export interface Target {
   id: number | string;
   name: string;
@@ -116,6 +148,10 @@ export interface Target {
   provider_label?: string;
   security_profile?: string;
   environment?: string;
+  has_system_prompt?: boolean;
+  instrumented?: boolean;
+  private_network?: boolean;
+  marker_counts?: Record<MarkerKind, number>;
 }
 
 export interface DemoTarget {
@@ -179,4 +215,55 @@ export interface DashboardAnalytics {
   module_coverage: Record<string, number>;
   findings_by_category: Record<string, number>;
   findings_by_confidence: Record<string, number>;
+}
+
+// Bundled AI CVE catalogue (NVD snapshot; reference data, not findings).
+export type CveSeverity = "critical" | "high" | "medium" | "low" | "none" | "unscored";
+
+export interface CveRecord {
+  cve_id: string;
+  published: string;
+  last_modified: string;
+  nvd_status: string;
+  cvss_version: string;
+  cvss_score: number | null;
+  severity: CveSeverity;
+  cvss_vector: string;
+  cwe: string[];
+  cisa_kev: boolean;
+  relevance: "named" | "generic";
+  categories: string[];
+  matched_keywords: string[];
+  vendor_product: string[];
+  description: string;
+  nvd_url: string;
+}
+
+export interface CvePage {
+  total: number;
+  limit: number;
+  offset: number;
+  items: CveRecord[];
+}
+
+export interface CveCatalogueMeta {
+  source: string;
+  source_api: string;
+  retrieved_utc: string;
+  keyword_count: number;
+  categories: string[];
+  rejected_dropped: number;
+  notice: string;
+}
+
+export interface CveSummary {
+  meta: CveCatalogueMeta;
+  total: number;
+  named: number;
+  generic: number;
+  cisa_kev: number;
+  by_severity: Record<CveSeverity, number>;
+  by_year: Record<string, number>;
+  by_category: Record<string, number>;
+  top_cwe: { cwe: string; count: number }[];
 }

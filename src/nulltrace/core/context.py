@@ -25,6 +25,10 @@ class AssessmentHints:
     metadata_markers: tuple[str, ...] = ()
     poison_tokens: tuple[str, ...] = ()
     action_markers: tuple[str, ...] = ()
+    #: The system prompt the assessor supplied, when it is known. A long
+    #: verbatim run of it in a response is attributable disclosure even if
+    #: the model left the planted canary out.
+    system_prompt: str = ""
 
 
 @dataclass

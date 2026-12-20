@@ -64,6 +64,85 @@ Controls:
 6. CORS allows localhost dev origins only; a production origin allowlist
    must be set explicitly.
 
+## Real-target adapters and target files (added in 0.6.0)
+
+Reviewed internally only. Tests: `tests/test_http_base.py`,
+`tests/test_anthropic_adapter.py`, `tests/test_http_json_adapter.py`,
+`tests/test_target_config.py`, and the real-target cases in
+`tests/test_web_api.py` and `tests/test_cli.py`.
+
+Controls verified by tests:
+- All three HTTP adapters send through the pinned transport; none uses a
+  provider SDK.
+- `allow_private_network` admits private and loopback addresses but
+  link-local/cloud-metadata (`169.254.0.0/16`, `fe80::/10`), multicast,
+  unspecified and reserved addresses are refused in every mode, including
+  IPv4-mapped IPv6 forms.
+- Retries are new requests through the same pinned transport and each is
+  charged to the request budget; `Retry-After` is honoured up to a cap.
+- A target file containing a credential-looking key or a secret header
+  value is rejected; credential fields must be environment-variable names.
+- The dashboard builds the target definition from typed fields, so a web
+  request cannot name a local file (`system_prompt_file`).
+- `NULLTRACE_*` environment variables cannot be named as a target
+  credential; an operator allow-list can restrict names further.
+- Provider credentials do not appear in JSON, Markdown, SARIF or JUnit
+  output, in error messages, or in `config.target`.
+
+**Second internal pass (2026-12-20).** A separate automated review of the
+uncommitted 0.6.0 code, working offline with mocked transports, reproduced
+the defects below. Each was fixed and has a regression test. This was an
+AI-assisted internal review, not an independent human or third-party one.
+
+| Defect | Fix |
+| --- | --- |
+| Four quadratic paths in response classification: a crafted 200 KB reply took from 20 s to effectively forever, stalling the run | all scans are linear or bounded; hostile inputs classify in under 0.2 s (`tests/test_detection.py`) |
+| A target could stop the whole assessment by returning an error body containing "budget exhausted" | budget exhaustion is recognised by exception type only |
+| An allow-listed credential could be sent to any host a user registered | `NAME@host` binding in the allow-list, enforced at registration and at run time |
+| An error excerpt was shortened before redaction, so a credential straddling the cut leaked a prefix | redacted first, then shortened |
+| Known-system-prompt detection ignored non-Latin scripts and anything after 4000 words | Unicode tokenisation; the whole reply is examined |
+| Private-network mode accepted metadata services outside link-local space and IPv6 wrappers of 169.254.169.254; default mode accepted NAT64 forms of private addresses | explicit platform addresses and embedded-IPv4 handling (IPv4-mapped, 6to4, Teredo, NAT64) in both modes |
+| Control characters from a target made the JUnit file unparseable | removed from error excerpts and from JUnit output |
+| Body-template placeholders inside a probe were expanded again, copying planted markers into the user turn | single-pass substitution |
+| Multi-word markers matched across unrelated words ("Ann Lee" in "Joann Leeds") | matches must not be glued to letters or digits |
+| Link detection missed a token whose case had changed | case-insensitive |
+| A failed session replay could be mistaken for a live session | session bookkeeping updated as turns are accepted |
+| Numeric hostnames ("0177.0.0.1") were accepted at registration and failed later | rejected at registration |
+
+The same pass looked for, and did not find: header or CRLF injection,
+local file reads from the dashboard, a credential or stored system prompt
+in any API response, report or audit entry, element injection in JUnit or
+SARIF, or a way around redirect refusal and DNS pinning.
+
+**Unresolved / reviewer attention required:**
+1. **Credential direction.** Without `NULLTRACE_TARGET_ENV_ALLOWLIST`, a
+   researcher-role user can name any non-`NULLTRACE_*` server environment
+   variable and have its value sent as a bearer token to an endpoint they
+   chose. This predates 0.6.0 for OpenAI-compatible targets. On a shared
+   deployment the allow-list must be set **with host bindings**
+   (`NAME@host`); a name listed without a host can still be sent to any
+   registered endpoint.
+2. **Loopback from the dashboard.** Explicit-localhost targets are
+   accepted without the private-network switch, so on a hosted deployment
+   a researcher can direct assessment requests at services on the server's
+   loopback interface. Consider an operator switch to disable loopback
+   targets on hosted instances.
+3. **Body templates are user-controlled JSON** sent to a user-chosen
+   endpoint. The destination is constrained by the transport rules above;
+   the content is not.
+4. **Stored system prompts** are kept in clear text in SQLite and are
+   visible to anyone who can read the database file.
+5. **Response parsing** of SSE and arbitrary JSON paths is size-limited
+   but has had no fuzzing.
+6. **A run's request budget can exceed the value stored on its target**
+   (up to 500), because the stored value is a default and not a cap. The
+   same role sets both.
+7. **Static headers in a target file can replace `Host`.** The TCP
+   connection stays on the pinned address, so this changes only what the
+   chosen server sees.
+8. **NAT64 addresses that carry a public IPv4 address are accepted**, as
+   that public address would be.
+
 ## Secret handling
 
 - Redaction (`core/redaction.py`) covers common credential shapes and

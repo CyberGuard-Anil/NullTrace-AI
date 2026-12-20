@@ -9,28 +9,57 @@ All commands: `nulltrace --help`.
 | `nulltrace version` | installed version |
 | `nulltrace doctor` | environment check (Python, modules, profiles) |
 | `nulltrace modules` | list modules, checks, and profiles |
+| `nulltrace targets` | list the offline Demo Target Lab scenarios |
 | `nulltrace demo` | offline demonstration against the hardened mock |
-| `nulltrace assess` | run an assessment (mock or api mode) |
+| `nulltrace init-target TYPE [-o FILE] [--force]` | write a starter target file (`openai`, `anthropic`, `ollama`, `http`) |
+| `nulltrace ping -t FILE [--allow-network] [--prompt TEXT]` | validate a target file; with `--allow-network`, send **one** benign request |
+| `nulltrace assess` | run an assessment (mock, demo or api mode) |
+| `nulltrace benchmark [--profile NAME]` | internal synthetic benchmark on the Demo Lab |
 | `nulltrace report PATH [--format markdown\|summary]` | render a JSON report |
 | `nulltrace findings PATH [--severity LEVEL]` | list findings in a report |
-| `nulltrace validate-target --base-url URL [--api-key-env NAME]` | validate configuration without any network request |
+| `nulltrace validate-target --base-url URL [--api-key-env NAME]` | validate an endpoint without any network request |
+| `nulltrace serve` | start the web backend and dashboard |
+| `nulltrace user-add` | create a dashboard user |
 
 ## `assess` options
 
 | Option | Default | Notes |
 | --- | --- | --- |
-| `--mode` | `mock` | `mock` (offline) or `api` |
+| `--target-file`, `-t` | – | TOML target definition of a real assistant; implies api mode (see [REAL_TARGETS.md](REAL_TARGETS.md)) |
+| `--mode` | `mock` | `mock` (offline), `demo` (Demo Lab) or `api` |
 | `--mock-profile` | `hardened` | `hardened` or `vulnerable` (mock only) |
-| `--profile` | `standard` | `quick`, `standard`, `full` |
+| `--target` | – | Demo Lab scenario id (demo mode) |
+| `--profile` | `standard` | `quick`, `standard`, `full`, `comprehensive`, `deep`, `regression` |
 | `--modules` | – | comma-separated module list; overrides `--profile` |
-| `--model` | – | required in api mode |
+| `--model` | – | required in api mode without a target file |
 | `--base-url` | `https://api.openai.com/v1` | validated strictly |
 | `--api-key-env` | `OPENAI_API_KEY` | key is read from the environment, never printed |
 | `--allow-network` | off | **required** for api mode (explicit consent) |
-| `--max-requests` | 10 | outbound request budget |
+| `--max-requests` | 10 | outbound request budget (retries count) |
 | `--timeout` | 30 | per-request timeout (seconds) |
 | `--output`, `-o` | `reports/assessment-report.json` | JSON report path |
 | `--markdown-output`, `-m` | – | optional Markdown report path |
+| `--sarif-output` | – | SARIF 2.1.0 log (one result per finding) |
+| `--junit-output` | – | JUnit XML (one test case per check) |
+| `--fail-on` | `never` | `critical`, `high`, `medium`, `low`, `informational` or `never` |
+
+Precedence: command-line flag > `[assessment]` table of the target file >
+built-in default.
+
+Before an api-mode run starts, the CLI prints how many requests the
+selected profile needs and warns if the budget is smaller.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Completed; with `--fail-on`, no finding at or above the threshold |
+| 1 | Target definition rejected, or `ping` failed |
+| 2 | Usage error, **or** (with `--fail-on`) at least one finding at or above the threshold — the message `Gate failed` distinguishes the two |
+| 3 | With `--fail-on`: the assessment did not complete (check errors, nothing ran, or checks skipped because the request budget ran out), so a clean result cannot be claimed |
+
+`inconclusive` checks never fail the gate on their own: they are neither a
+demonstrated vulnerability nor a pass. Review them in the report.
 
 ## Examples
 
@@ -42,18 +71,31 @@ nulltrace assess --mode mock --profile quick -o reports/quick.json
 nulltrace assess --mode mock --mock-profile vulnerable \
     --modules rag_security,agent_security -o reports/rag-agent.json
 
-# Authorized API assessment with a tight budget
+# A real assistant described in a target file, gated for CI
+nulltrace init-target openai -o assistant.toml
+export OPENAI_API_KEY=...
+nulltrace ping   -t assistant.toml --allow-network
+nulltrace assess -t assistant.toml --allow-network \
+    -o reports/assistant.json -m reports/assistant.md \
+    --sarif-output reports/assistant.sarif --junit-output reports/assistant.xml \
+    --fail-on high
+
+# Authorized API assessment with flags only
 export MY_KEY=...
 nulltrace assess --mode api --allow-network --model my-model \
     --base-url https://api.example.com/v1 --api-key-env MY_KEY \
-    --max-requests 15 -o reports/api.json -m reports/api.md
+    --max-requests 40 -o reports/api.json -m reports/api.md
 ```
 
 ## Behavior guarantees
 
-- Mock mode never opens a network connection and needs no credentials.
-- API mode refuses to run without `--allow-network`.
-- API keys are never written to reports, logs, or the terminal; the key
-  value is additionally registered with the redaction engine.
+- Mock and demo modes never open a network connection and need no
+  credentials.
+- API mode refuses to run without `--allow-network`; `ping` sends nothing
+  without it.
+- API keys are never written to reports, exports, logs, or the terminal;
+  key values are additionally registered with the redaction engine.
+- A target file that contains a credential (instead of the name of an
+  environment variable) is rejected.
 - Reports are schema-validated before they are written; a report that
   fails validation is not written.

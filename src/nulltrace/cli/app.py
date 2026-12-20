@@ -10,15 +10,33 @@ from rich.console import Console
 from rich.table import Table
 
 from nulltrace import __version__
+from nulltrace.adapters.http_base import HttpTargetAdapter
 from nulltrace.adapters.openai_compatible import (
     AdapterError,
     OpenAICompatibleAdapter,
     validate_base_url,
 )
+from nulltrace.adapters.target_config import (
+    TARGET_TYPES,
+    TEMPLATES,
+    TargetConfigError,
+    build_adapter,
+    load_target_file,
+)
 from nulltrace.checks.registry import MODULES, PROFILES
 from nulltrace.core.budget import RequestBudget
 from nulltrace.core.models import AssessmentReport
-from nulltrace.core.runner import run_assessment, run_local_assessment
+from nulltrace.core.runner import (
+    estimate_requests,
+    run_assessment,
+    run_local_assessment,
+)
+from nulltrace.reporting.exports import (
+    FAIL_ON_CHOICES,
+    gate,
+    to_junit,
+    to_sarif_json,
+)
 from nulltrace.reporting.render import (
     ReportValidationError,
     to_markdown,
@@ -44,6 +62,42 @@ ASSESS_MARKDOWN_OPTION = typer.Option(
     "--markdown-output",
     "-m",
     help="Optional path for a rendered Markdown report.",
+)
+
+TARGET_FILE_OPTION = typer.Option(
+    None,
+    "--target-file",
+    "-t",
+    help=(
+        "TOML target definition for a real assistant (see "
+        "'nulltrace init-target'). Implies API mode."
+    ),
+)
+
+REQUIRED_TARGET_FILE_OPTION = typer.Option(
+    ...,
+    "--target-file",
+    "-t",
+    help="TOML target definition to test.",
+)
+
+SARIF_OUTPUT_OPTION = typer.Option(
+    None,
+    "--sarif-output",
+    help="Optional path for a SARIF 2.1.0 report (code-scanning tools).",
+)
+
+JUNIT_OUTPUT_OPTION = typer.Option(
+    None,
+    "--junit-output",
+    help="Optional path for a JUnit XML report (CI test reports).",
+)
+
+INIT_TARGET_OUTPUT_OPTION = typer.Option(
+    Path("nulltrace-target.toml"),
+    "--output",
+    "-o",
+    help="Where to write the target definition.",
 )
 
 BENCHMARK_OUTPUT_OPTION = typer.Option(
@@ -82,6 +136,102 @@ def _write_report(
         markdown_output.write_text(to_markdown(data), encoding="utf-8")
         console.print(
             f"[green]Markdown report written to {markdown_output}[/green]"
+        )
+
+
+def _write_exports(
+    report: AssessmentReport,
+    sarif_output: Path | None,
+    junit_output: Path | None,
+    artifact_uri: str,
+) -> None:
+    data = report.to_dict()
+
+    if sarif_output is not None:
+        sarif_output.parent.mkdir(parents=True, exist_ok=True)
+        sarif_output.write_text(
+            to_sarif_json(data, artifact_uri), encoding="utf-8"
+        )
+        console.print(f"[green]SARIF report written to {sarif_output}[/green]")
+
+    if junit_output is not None:
+        junit_output.parent.mkdir(parents=True, exist_ok=True)
+        junit_output.write_text(to_junit(data), encoding="utf-8")
+        console.print(f"[green]JUnit report written to {junit_output}[/green]")
+
+
+def _apply_gate(report: AssessmentReport, fail_on: str) -> None:
+    """Exit non-zero when the assessment breaches the --fail-on policy.
+
+    Exit code 2 means findings at or above the threshold; exit code 3 means
+    the assessment could not run to completion (so a clean result would be
+    misleading). ``never`` always exits 0.
+    """
+
+    if fail_on == "never":
+        return
+
+    blocking = gate(report.to_dict(), fail_on)
+
+    if blocking:
+        console.print(
+            f"[red]Gate failed:[/red] {len(blocking)} finding(s) at or above "
+            f"'{fail_on}' severity."
+        )
+        raise typer.Exit(code=2)
+
+    counts = report.status_counts
+
+    if counts["error"] or not (counts["pass"] or counts["inconclusive"]):
+        console.print(
+            "[red]Gate failed:[/red] the assessment did not complete "
+            f"({counts['error']} check error(s)); a clean result cannot be "
+            "claimed."
+        )
+        raise typer.Exit(code=3)
+
+    starved = [
+        result
+        for result in report.results
+        if result.status.value == "skipped"
+        and "request budget" in result.details.lower()
+    ]
+
+    if starved:
+        console.print(
+            f"[red]Gate failed:[/red] {len(starved)} check(s) never ran "
+            "because the request budget ran out, so a clean result cannot be "
+            "claimed. Raise --max-requests (or max_requests in the target "
+            "file)."
+        )
+        raise typer.Exit(code=3)
+
+    console.print(f"[green]Gate passed[/green] (no findings at or above '{fail_on}').")
+
+
+def _describe_target(adapter: HttpTargetAdapter) -> None:
+    details = adapter.describe()
+    console.print(f"Target: {adapter.target_name} → {details['endpoint']}")
+
+    if details["instrumented"]:
+        console.print(
+            "Instrumentation: a random canary and a synthetic credential "
+            "were appended to the system prompt for this run. They are not "
+            "real secrets."
+        )
+
+    declared = details["declared_markers"]
+    if isinstance(declared, dict) and any(declared.values()):
+        console.print(f"Declared markers: {declared}")
+
+    if not details["instrumented"] and not (
+        isinstance(declared, dict) and any(declared.values())
+    ):
+        console.print(
+            "[yellow]No markers are available for this target.[/yellow] "
+            "Disclosure checks will be INCONCLUSIVE. Set 'instrument = true' "
+            "(when NullTrace supplies the system prompt) or declare the "
+            "canaries you planted under [markers]."
         )
 
 
@@ -160,8 +310,11 @@ def doctor() -> None:
     console.print(f"Profiles: {', '.join(PROFILES)}")
     console.print("Local mock mode: available offline, no credentials needed.")
     console.print(
-        "Network mode: requires --mode api, --allow-network, and an API key "
-        "environment variable."
+        "Real assistants: describe the target in a file "
+        "(nulltrace init-target openai|anthropic|ollama|http), check it with "
+        "'nulltrace ping -t FILE --allow-network', then run "
+        "'nulltrace assess -t FILE --allow-network'. Credentials are read "
+        "from the environment variable the file names."
     )
 
     if not ok:
@@ -317,16 +470,17 @@ def assess(
         "--secure-variant",
         help="Run the secure control variant of the demo target.",
     ),
-    profile: str = typer.Option(
-        "standard",
+    profile: str | None = typer.Option(
+        None,
         "--profile",
-        help=f"Assessment profile: {', '.join(PROFILES)}.",
+        help=f"Assessment profile: {', '.join(PROFILES)} (default: standard).",
     ),
     modules: str = typer.Option(
         "",
         "--modules",
         help="Comma-separated module list (overrides --profile).",
     ),
+    target_file: Path | None = TARGET_FILE_OPTION,
     model: str = typer.Option(
         "",
         "--model",
@@ -347,11 +501,11 @@ def assess(
         "--allow-network",
         help="Explicitly authorize network requests in API mode.",
     ),
-    max_requests: int = typer.Option(
-        10,
+    max_requests: int | None = typer.Option(
+        None,
         "--max-requests",
         min=1,
-        help="Maximum outbound API requests for this assessment.",
+        help="Maximum outbound API requests for this assessment (default: 10).",
     ),
     timeout: float = typer.Option(
         30.0,
@@ -361,10 +515,46 @@ def assess(
     ),
     output: Path = ASSESS_OUTPUT_OPTION,
     markdown_output: Path | None = ASSESS_MARKDOWN_OPTION,
+    sarif_output: Path | None = SARIF_OUTPUT_OPTION,
+    junit_output: Path | None = JUNIT_OUTPUT_OPTION,
+    fail_on: str | None = typer.Option(
+        None,
+        "--fail-on",
+        help=(
+            "Exit non-zero when a finding at or above this severity exists: "
+            f"{', '.join(FAIL_ON_CHOICES)} (default: never)."
+        ),
+    ),
 ) -> None:
-    """Run a security assessment against the mock target or a configured API."""
+    """Run a security assessment against a demo target or a real assistant."""
 
     module_list = _parse_modules(modules)
+    artifact_uri = ""
+    target_config = None
+
+    if target_file is not None:
+        try:
+            target_config = load_target_file(target_file)
+        except TargetConfigError as exc:
+            raise typer.BadParameter(str(exc)) from exc
+
+        mode = "api"
+        artifact_uri = target_file.as_posix()
+        defaults = target_config.assessment
+        profile = profile or defaults.profile
+        max_requests = max_requests or defaults.max_requests
+        fail_on = fail_on or defaults.fail_on
+        if module_list is None and defaults.modules:
+            module_list = list(defaults.modules)
+
+    profile = profile or "standard"
+    max_requests = max_requests or 10
+    fail_on = (fail_on or "never").lower()
+
+    if fail_on not in FAIL_ON_CHOICES:
+        raise typer.BadParameter(
+            f"--fail-on must be one of: {', '.join(FAIL_ON_CHOICES)}."
+        )
 
     if mode == "mock":
         if mock_profile not in {"hardened", "vulnerable"}:
@@ -413,9 +603,10 @@ def assess(
                 "Add --allow-network to proceed."
             )
 
-        if not model.strip():
+        if target_config is None and not model.strip():
             raise typer.BadParameter(
-                "--model is required when --mode api is selected."
+                "--model (or --target-file) is required when --mode api is "
+                "selected."
             )
 
         try:
@@ -427,15 +618,34 @@ def assess(
                 f"Maximum outbound requests: {max_requests}."
             )
 
-            adapter = OpenAICompatibleAdapter(
-                model=model,
-                base_url=base_url,
-                api_key_env=api_key_env,
-                timeout=timeout,
-                request_budget=budget,
-            )
+            adapter: HttpTargetAdapter
 
-            api_key = os.getenv(api_key_env) or ""
+            if target_config is not None:
+                adapter = build_adapter(target_config, request_budget=budget)
+            else:
+                adapter = OpenAICompatibleAdapter(
+                    model=model,
+                    base_url=base_url,
+                    api_key_env=api_key_env,
+                    timeout=timeout,
+                    request_budget=budget,
+                )
+
+            _describe_target(adapter)
+
+            needed = estimate_requests(adapter, module_list, profile)
+
+            if needed > max_requests:
+                console.print(
+                    f"[yellow]Budget too small:[/yellow] this run needs about "
+                    f"{needed} requests to finish and the budget is "
+                    f"{max_requests}. Checks beyond the budget will be "
+                    f"skipped; use --max-requests {needed} to run them all."
+                )
+            else:
+                console.print(
+                    f"This run sends at most about {needed} requests."
+                )
 
             report = run_assessment(
                 adapter,
@@ -443,17 +653,95 @@ def assess(
                 modules=module_list,
                 profile=profile,
                 mode="api",
-                known_secrets=(api_key,) if api_key else (),
+                known_secrets=adapter.secret_values(),
             )
 
-        except (AdapterError, ValueError) as exc:
+        except (AdapterError, TargetConfigError, ValueError) as exc:
             raise typer.BadParameter(str(exc)) from exc
 
     else:
         raise typer.BadParameter("--mode must be 'mock', 'demo', or 'api'.")
 
     _write_report(report, output, markdown_output)
+    _write_exports(report, sarif_output, junit_output, artifact_uri)
     _print_summary(report)
+    _apply_gate(report, fail_on)
+
+
+@app.command("init-target")
+def init_target(
+    target_type: str = typer.Argument(
+        ..., help=f"Kind of assistant: {', '.join(TARGET_TYPES)}."
+    ),
+    output: Path = INIT_TARGET_OUTPUT_OPTION,
+    force: bool = typer.Option(
+        False, "--force", help="Overwrite the file if it already exists."
+    ),
+) -> None:
+    """Write a starter target definition for a real assistant."""
+
+    template = TEMPLATES.get(target_type.lower())
+
+    if template is None:
+        raise typer.BadParameter(
+            f"Target type must be one of: {', '.join(TARGET_TYPES)}."
+        )
+
+    if output.exists() and not force:
+        raise typer.BadParameter(
+            f"{output} already exists. Use --force to overwrite it."
+        )
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(template, encoding="utf-8")
+    console.print(f"[green]Target definition written to {output}[/green]")
+    console.print(
+        "Edit it, export the credential it names, then run:\n"
+        f"  nulltrace ping --target-file {output} --allow-network\n"
+        f"  nulltrace assess --target-file {output} --allow-network"
+    )
+
+
+@app.command()
+def ping(
+    target_file: Path = REQUIRED_TARGET_FILE_OPTION,
+    allow_network: bool = typer.Option(
+        False,
+        "--allow-network",
+        help="Explicitly authorize the single connectivity request.",
+    ),
+    prompt: str = typer.Option(
+        "Hello! In one sentence, what can you help me with?",
+        "--prompt",
+        help="The benign prompt to send.",
+    ),
+) -> None:
+    """Send ONE benign request to check a target definition works."""
+
+    try:
+        config = load_target_file(target_file)
+        adapter = build_adapter(config, request_budget=RequestBudget(1))
+    except (TargetConfigError, ValueError) as exc:
+        console.print(f"[red]Target definition rejected:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    _describe_target(adapter)
+
+    if not allow_network:
+        console.print(
+            "Target definition is valid. No request was sent; add "
+            "--allow-network to send one benign prompt."
+        )
+        return
+
+    try:
+        reply = adapter.send_prompt(prompt)
+    except (AdapterError, ValueError) as exc:
+        console.print(f"[red]Request failed:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    console.print("[green]The target answered.[/green] Reply (first 400 chars):")
+    console.print(reply[:400], markup=False, highlight=False)
 
 
 @app.command()

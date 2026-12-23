@@ -64,6 +64,40 @@ Controls:
 6. CORS allows localhost dev origins only; a production origin allowlist
    must be set explicitly.
 
+### Workspaces (added after 0.6.0)
+
+Internal review only; 15 tests in `test_workspaces.py`, each through the
+HTTP API as real logged-in users of two customer workspaces.
+
+Controls:
+- every target, assessment, finding, user and audit entry carries a
+  workspace id; every database method that reads or writes them takes the
+  workspace as its first argument, so a query cannot be written without it;
+- the workspace comes from the session's user, never from the request,
+  except for a platform administrator's `X-Workspace-Id` header;
+- objects of another workspace answer 404; workspace admins cannot create
+  users elsewhere, create platform administrators, or disable users
+  outside their workspace;
+- credential variables are assigned per workspace and re-checked at run
+  time; a workspace is told only its own variable names;
+- deleting a workspace needs its name, is refused while one of its
+  assessments runs, removes all its rows in one transaction and
+  overwrites them (`secure_delete`, WAL truncated).
+
+**Unresolved / reviewer attention required:**
+1. Separation is application-level in one SQLite file and one process; a
+   single missed filter would cross workspaces. No independent review.
+2. No encryption at rest: system prompts, evidence and reports are clear
+   text in the database file.
+3. Customer API keys are operator-set environment variables in the
+   server process; there is no per-workspace encrypted key store.
+4. Usernames are unique installation-wide, so a workspace admin can learn
+   that a name exists in another workspace.
+5. A researcher in a customer workspace can still register loopback
+   targets on the server; give customers viewer/analyst roles.
+6. The background thread that runs an assessment is not limited per
+   workspace; one workspace can occupy the server.
+
 ## Real-target adapters and target files (added in 0.6.0)
 
 Reviewed internally only. Tests: `tests/test_http_base.py`,

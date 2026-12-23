@@ -92,8 +92,13 @@ are in IMPLEMENTATION_STATUS.md; this document is the counterweight.
   single-tenant use; not for internet exposure. See
   `SECURITY_REVIEW.md`.
 - **SQLite only.** PostgreSQL migration path is kept open but not
-  implemented or load-tested. No organizations/projects multi-tenancy;
-  RBAC is global, not per-project.
+  implemented or load-tested.
+- **Workspaces separate customers inside one database and one process.**
+  The separation is enforced by the application and tested, not by
+  separate databases, and has had no independent review. Data is not
+  encrypted at rest, the platform administrator sees every workspace, and
+  customers cannot enter their own API keys (the operator sets them as
+  environment variables). Details: [WORKSPACES.md](WORKSPACES.md).
 - **No password-reset flow, email, or SSO.** Admins manage accounts
   directly.
 - **Loopback targets are allowed in the web platform.** The dashboard is

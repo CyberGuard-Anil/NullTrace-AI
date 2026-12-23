@@ -820,6 +820,17 @@ def user_add(
     role: str = typer.Option(
         "admin", "--role", help="viewer, analyst, researcher, or admin."
     ),
+    workspace: str = typer.Option(
+        "default",
+        "--workspace",
+        help="Slug of the workspace the user belongs to (see workspace-list).",
+    ),
+    platform_admin: bool = typer.Option(
+        False,
+        "--platform-admin",
+        help="May create workspaces and work inside any of them. The first "
+        "admin of an installation is one automatically.",
+    ),
     db_path: Path = USER_DB_OPTION,
     password: str = typer.Option(
         ...,
@@ -840,17 +851,91 @@ def user_add(
 
     service = AssessmentService(db_path)
     first = service.setup_mode()
+    row = next(
+        (item for item in service.list_workspaces() if item["slug"] == workspace),
+        None,
+    )
+    if row is None:
+        raise typer.BadParameter(
+            f"No workspace with slug '{workspace}'. Run 'nulltrace workspace-list'."
+        )
     try:
-        service.create_user(username, password, role)
+        service.create_user(
+            username,
+            password,
+            role,
+            workspace=int(row["id"]),
+            platform_admin=True if platform_admin else None,
+        )
     except ServiceError as exc:
         raise typer.BadParameter(str(exc)) from exc
 
-    service.audit("cli", "user.create", f"username={username} role={role}")
-    console.print(f"[green]Created user '{username}' with role '{role}'.[/green]")
+    service.audit(
+        int(row["id"]),
+        "cli",
+        "user.create",
+        f"username={username} role={role} platform_admin={platform_admin}",
+    )
+    console.print(
+        f"[green]Created user '{username}' with role '{role}' in workspace "
+        f"'{row['name']}'.[/green]"
+    )
     if first:
         console.print(
             "This was the first user — the dashboard now requires login."
         )
+
+
+@app.command("workspace-add")
+def workspace_add(
+    name: str = typer.Argument(..., help="Name, e.g. the customer's name."),
+    db_path: Path = USER_DB_OPTION,
+) -> None:
+    """Create an isolated workspace for a customer or a team.
+
+    Targets, assessments, findings, reports, users and the audit log of a
+    workspace are visible only inside it.
+    """
+
+    from nulltrace.web.service import AssessmentService, ServiceError
+
+    service = AssessmentService(db_path)
+    try:
+        row = service.create_workspace(name)
+    except ServiceError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    service.audit(1, "cli", "workspace.create", f"id={row['id']} slug={row['slug']}")
+    console.print(
+        f"[green]Created workspace '{row['name']}' (slug: {row['slug']}).[/green]"
+    )
+    console.print(
+        f"Add its first user with: nulltrace user-add --username <name> "
+        f"--role admin --workspace {row['slug']}"
+    )
+
+
+@app.command("workspace-list")
+def workspace_list(db_path: Path = USER_DB_OPTION) -> None:
+    """List workspaces and how much each one holds."""
+
+    from nulltrace.web.service import AssessmentService
+
+    table = Table(title="Workspaces")
+    for column in ("Slug", "Name", "Users", "Targets", "Assessments", "Findings"):
+        table.add_column(column)
+
+    for row in AssessmentService(db_path).list_workspaces():
+        table.add_row(
+            row["slug"],
+            row["name"],
+            str(row["users"]),
+            str(row["targets"]),
+            str(row["assessments"]),
+            str(row["findings"]),
+        )
+
+    console.print(table)
 
 
 @app.command("validate-target")

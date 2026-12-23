@@ -30,6 +30,8 @@ not be harmed by assessment).
 | Exposed dashboard | bind 127.0.0.1 by default; username/password accounts with four roles and server-side sessions (since 0.5.0); optional shared token for the setup window. No independent review: internet-facing use is not claimed safe |
 | Disclosure of a stored system prompt | the prompt is stored to run assessments and is never returned by the targets API; **it is in clear text in the SQLite file** |
 | API key theft via web layer | keys never stored/returned/logged; only env-var names are handled; keys are registered with the redaction engine for the run |
+| One customer reading or changing another's data | every stored object carries a workspace; every query is filtered by the caller's workspace and other-workspace ids answer 404; only a platform administrator may name another workspace. Application-level separation in one database, **not independently reviewed** |
+| One customer using another's API key | credential variables are assigned per workspace (`slug:NAME@host`); a non-default workspace can name only variables assigned to it, checked at registration and at every run |
 | Unauthorized network runs via API | double gate: target-level `allow_network` flag AND per-run consent, enforced server-side |
 | Path traversal in downloads / static files | reports generated from DB content only; SPA handler resolves paths and refuses anything outside the dist directory |
 | Malicious input to API | pydantic validation with bounds; same strict base-URL validation as the CLI; parameterized SQL throughout |

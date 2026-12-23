@@ -27,6 +27,7 @@ documentation, grouped by audience.
 - **[MODULES.md](MODULES.md)** — the security modules and every check.
 - **[SCHEMA.md](SCHEMA.md)** — report and database schema.
 - **[WEB.md](WEB.md)** — web platform (backend + dashboard) details.
+- **[WORKSPACES.md](WORKSPACES.md)** — separate workspaces for customers and teams; how to run a customer engagement.
 - **[AI_CVE_CATALOGUE.md](AI_CVE_CATALOGUE.md)** — the bundled AI CVE
   reference catalogue: source, selection method, limits, how to refresh it.
 

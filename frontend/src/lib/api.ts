@@ -18,6 +18,10 @@ import type {
 // (cleared when the tab closes). Target API keys are never handled here.
 const TOKEN_KEY = "nulltrace.session.token";
 const USER_TOKEN_KEY = "nulltrace.user.token";
+// A platform administrator may work inside another workspace; the choice is
+// kept for this tab only. Everyone else is always in their own workspace,
+// and the server refuses the header from them.
+const WORKSPACE_KEY = "nulltrace.workspace.id";
 
 function readStore(key: string): string {
   try {
@@ -52,10 +56,69 @@ export function setUserToken(token: string): void {
   writeStore(USER_TOKEN_KEY, token);
 }
 
+export function getSelectedWorkspace(): string {
+  return readStore(WORKSPACE_KEY);
+}
+
+export function setSelectedWorkspace(id: number | null): void {
+  writeStore(WORKSPACE_KEY, id === null ? "" : String(id));
+}
+
+function authHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {};
+
+  const token = getSessionToken();
+  if (token) headers["X-API-Token"] = token;
+
+  const userToken = getUserToken();
+  if (userToken) headers["X-Session-Token"] = userToken;
+
+  const workspace = getSelectedWorkspace();
+  if (workspace) headers["X-Workspace-Id"] = workspace;
+
+  return headers;
+}
+
+export interface WorkspaceRef {
+  id: number;
+  name: string;
+  slug: string;
+}
+
+export interface Workspace extends WorkspaceRef {
+  created_at: string;
+  users: number;
+  targets: number;
+  assessments: number;
+  findings: number;
+}
+
+export interface Me {
+  username: string;
+  role: string;
+  authenticated: boolean;
+  platform_admin: boolean;
+  workspace: WorkspaceRef;
+}
+
+export interface PlatformUser {
+  id: number;
+  username: string;
+  role: string;
+  created_at: string;
+  disabled: boolean;
+  platform_admin: boolean;
+}
+
 export interface AuthStatus {
   setup_mode: boolean;
   authenticated: boolean;
-  user: { username: string; role: string } | null;
+  user: {
+    username: string;
+    role: string;
+    platform_admin?: boolean;
+    workspace?: WorkspaceRef;
+  } | null;
 }
 
 export class ApiError extends Error {
@@ -70,15 +133,10 @@ export class ApiError extends Error {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers: Record<string, string> = {
     ...(init?.headers as Record<string, string> | undefined),
+    ...authHeaders(),
   };
 
   if (init?.body) headers["Content-Type"] = "application/json";
-
-  const token = getSessionToken();
-  if (token) headers["X-API-Token"] = token;
-
-  const userToken = getUserToken();
-  if (userToken) headers["X-Session-Token"] = userToken;
 
   const response = await fetch(path, { ...init, headers });
 
@@ -112,6 +170,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ username, password }),
     });
+    setSelectedWorkspace(null);
     setUserToken(result.token);
     return result;
   },
@@ -120,8 +179,33 @@ export const api = {
       await request<void>("/api/auth/logout", { method: "POST" });
     } finally {
       setUserToken("");
+      setSelectedWorkspace(null);
     }
   },
+  me: () => request<Me>("/api/auth/me"),
+
+  workspaces: () => request<Workspace[]>("/api/workspaces"),
+  createWorkspace: (name: string) =>
+    request<WorkspaceRef>("/api/workspaces", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    }),
+  deleteWorkspace: (id: number, confirmName: string) =>
+    request<{ deleted: number; removed: Record<string, number> }>(
+      `/api/workspaces/${id}?confirm=${encodeURIComponent(confirmName)}`,
+      { method: "DELETE" },
+    ),
+
+  users: () => request<PlatformUser[]>("/api/users"),
+  createUser: (payload: { username: string; password: string; role: string }) =>
+    request<{ id: number }>("/api/users", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  setUserDisabled: (id: number, disabled: boolean) =>
+    request<void>(`/api/users/${id}/disable?disabled=${disabled}`, {
+      method: "PATCH",
+    }),
 
   modules: () => request<ModuleInfo[]>("/api/modules"),
 
@@ -186,9 +270,10 @@ export const api = {
     `/api/assessments/${assessmentId}/report?format=${format}`,
 
   downloadReport: async (assessmentId: string, format: "json" | "markdown") => {
-    const token = getSessionToken();
+    // The same credentials as every other request: the login session and
+    // the selected workspace, not only the optional shared token.
     const response = await fetch(api.reportUrl(assessmentId, format), {
-      headers: token ? { "X-API-Token": token } : undefined,
+      headers: authHeaders(),
     });
     if (!response.ok) throw new ApiError(response.status, "Download failed.");
     const blob = await response.blob();

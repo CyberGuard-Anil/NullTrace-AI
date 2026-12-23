@@ -13,11 +13,13 @@ import {
   ScrollText,
   Settings,
   ShieldAlert,
+  Users,
   X,
 } from "lucide-react";
 import { Logo } from "../components/Logo";
 import { useAuth } from "../components/AuthGate";
 import { api } from "../lib/api";
+import { useAsync } from "../lib/useAsync";
 
 const NAV = [
   { to: "/app", label: "Overview", icon: LayoutDashboard, end: true },
@@ -29,8 +31,27 @@ const NAV = [
   { to: "/app/findings", label: "Findings", icon: ShieldAlert },
   { to: "/app/evidence", label: "Evidence", icon: ScrollText },
   { to: "/app/reports", label: "Reports", icon: FileText },
+  { to: "/app/team", label: "Workspaces & Users", icon: Users },
   { to: "/app/settings", label: "Settings", icon: Settings },
 ];
+
+// Which workspace this tab is working in. Shown on every page so that an
+// operator who switched into a customer's workspace cannot overlook it.
+function WorkspaceChip() {
+  const me = useAsync(() => api.me(), []);
+
+  if (!me.data) return null;
+
+  return (
+    <NavLink
+      to="/app/team"
+      className="chip border-violet-400/30 bg-violet-500/10 text-violet-300"
+      title="The workspace you are working in"
+    >
+      {me.data.workspace.name}
+    </NavLink>
+  );
+}
 
 function SessionControls() {
   const { status, refresh } = useAuth();
@@ -163,7 +184,10 @@ export function DashboardLayout() {
               AI Application Security Assessment
             </span>
           </div>
-          <SessionControls />
+          <div className="flex items-center gap-3">
+            <WorkspaceChip />
+            <SessionControls />
+          </div>
         </header>
         <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8">
           <Outlet />

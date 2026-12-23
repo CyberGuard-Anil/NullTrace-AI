@@ -14,6 +14,7 @@ import { FindingDetail } from "./pages/app/FindingDetail";
 import { EvidenceExplorer } from "./pages/app/Evidence";
 import { Reports } from "./pages/app/Reports";
 import { Settings } from "./pages/app/Settings";
+import { Team } from "./pages/app/Team";
 
 export function App() {
   return (
@@ -39,6 +40,7 @@ export function App() {
           <Route path="findings/:id" element={<FindingDetail />} />
           <Route path="evidence" element={<EvidenceExplorer />} />
           <Route path="reports" element={<Reports />} />
+          <Route path="team" element={<Team />} />
           <Route path="settings" element={<Settings />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />

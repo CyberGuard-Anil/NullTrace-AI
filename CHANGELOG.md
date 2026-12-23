@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+Workspaces: one installation can hold several customers or teams, each
+seeing only its own data. Guide: docs/WORKSPACES.md.
+
+- Assistants, assessments, findings, reports, users and the audit log
+  belong to a workspace. A user reaches only their own; ids of another
+  workspace answer 404.
+- Platform administrators create and delete workspaces and can work
+  inside any of them (`X-Workspace-Id`; "Open" in the dashboard). The
+  first administrator, and the administrators of an existing
+  installation, are platform administrators.
+- Credential variables are assigned per workspace in
+  `NULLTRACE_TARGET_ENV_ALLOWLIST` (`slug:NAME@host`). A workspace other
+  than Default can use only the variables assigned to it.
+- Dashboard: "Workspaces & Users" page (create, open and delete
+  workspaces; add, disable and enable users); the current workspace is
+  shown on every page.
+- CLI: `workspace-add`, `workspace-list`, `user-add --workspace` and
+  `--platform-admin`.
+- Existing databases are migrated in place on first start; all existing
+  rows move to the Default workspace. The same target name may now be
+  used in two workspaces.
+- Deleted rows are overwritten in the database file.
+- Fixed: downloading a report from the dashboard did not send the login
+  session, so it failed for logged-in users.
+- Changed: when `NULLTRACE_API_TOKEN` is set, creating the first user in
+  setup mode now needs the token as well.
+- Not included: encryption at rest, and a way for customers to enter
+  their own API keys. See "What the separation does not do" in the guide.
+
 ## 0.6.0 — unreleased
 
 Real-assistant testing. NullTrace AI can now be pointed at an assistant

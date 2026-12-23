@@ -82,7 +82,7 @@ explicitly not claimed. See SECURITY_AUDIT_REPORT.md.
 ## 0.6.0 — Real-assistant testing — unreleased
 
 Verification snapshot (this tree, not committed):
-- `pytest -q` → **519 passed**
+- `pytest -q` → **536 passed**
 - `ruff check src tests scripts` → clean (`ruff check .` also reports
   pre-existing issues in the untracked `presentation/` scripts)
 - `mypy src tests` → clean (strict, 78 files)

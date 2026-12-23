@@ -8,6 +8,12 @@ Security posture:
   meta/health/auth-login routes requires a valid session.
 - Roles (viewer < analyst < researcher < admin) gate endpoints by least
   privilege. Security-relevant actions are written to an audit log.
+- Every user belongs to one **workspace** and every request is answered
+  from that workspace only: its targets, assessments, findings, reports,
+  users and audit log. Something that belongs to another workspace is
+  answered exactly like something that does not exist (404). Only a
+  platform administrator can create workspaces or work inside another one
+  (``X-Workspace-Id`` header).
 - API keys for assessment targets are never accepted, stored, or
   returned — only environment-variable *names* are handled.
 - Session tokens are stored only as hashes; CORS is restricted to
@@ -31,6 +37,7 @@ from pydantic import BaseModel, Field
 from nulltrace import __version__
 from nulltrace.intel import cve_catalogue
 from nulltrace.web.auth import Role, role_at_least
+from nulltrace.web.db import DEFAULT_WORKSPACE_ID
 from nulltrace.web.service import (
     AssessmentService,
     AuthError,
@@ -51,6 +58,10 @@ class Principal:
     name: str
     role: Role
     authenticated: bool
+    #: The workspace this request reads and writes.
+    workspace_id: int = DEFAULT_WORKSPACE_ID
+    #: May create workspaces and work inside any of them.
+    platform_admin: bool = False
 
 
 class LoginRequest(BaseModel):
@@ -62,6 +73,14 @@ class UserCreate(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=8, max_length=256)
     role: str = Field(default="viewer", max_length=32)
+    # Platform administrators only: create the user in another workspace,
+    # or make the user a platform administrator.
+    workspace_id: int | None = Field(default=None, ge=1)
+    platform_admin: bool = False
+
+
+class WorkspaceCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=80)
 
 
 Marker = Annotated[str, Field(min_length=6, max_length=200)]
@@ -146,7 +165,7 @@ def _maybe_bootstrap_admin(service: AssessmentService) -> None:
         # Users already exist; never overwrite or reset them.
         return
     try:
-        service.create_user(username, password, "admin")
+        service.create_user(username, password, "admin", platform_admin=True)
     except ServiceError as exc:
         _logger.error("First-admin bootstrap skipped: %s", exc)
         return
@@ -173,8 +192,41 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         CORSMiddleware,
         allow_origins=_DEV_ORIGINS,
         allow_methods=["GET", "POST", "PATCH", "DELETE"],
-        allow_headers=["Content-Type", "X-API-Token", "X-Session-Token"],
+        allow_headers=[
+            "Content-Type",
+            "X-API-Token",
+            "X-Session-Token",
+            "X-Workspace-Id",
+        ],
     )
+
+    def selected_workspace(request: Request, own: int, platform_admin: bool) -> int:
+        """The workspace a request works in.
+
+        Everyone works in their own workspace. A platform administrator may
+        name another one in ``X-Workspace-Id``, which is how an operator
+        sets up and runs an engagement for a customer.
+        """
+
+        raw = request.headers.get("X-Workspace-Id")
+        if raw is None or raw.strip() == "":
+            return own
+        try:
+            wanted = int(raw)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400, detail="X-Workspace-Id must be a number."
+            ) from exc
+        if wanted == own:
+            return own
+        if not platform_admin:
+            raise HTTPException(
+                status_code=403,
+                detail="Only a platform administrator can work in another workspace.",
+            )
+        if service.db.get_workspace(wanted) is None:
+            raise HTTPException(status_code=404, detail="Workspace not found.")
+        return wanted
 
     def get_principal(request: Request) -> Principal:
         """Resolve the caller to a Principal, or raise 401.
@@ -190,17 +242,28 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         if token:
             user = service.resolve_session(token)
             if user is not None:
+                platform_admin = bool(user["platform_admin"])
                 return Principal(
                     name=str(user["username"]),
                     role=Role(user["role"]),
                     authenticated=True,
+                    workspace_id=selected_workspace(
+                        request, int(user["workspace_id"]), platform_admin
+                    ),
+                    platform_admin=platform_admin,
                 )
 
         if service.setup_mode():
             expected = os.getenv("NULLTRACE_API_TOKEN")
             if expected and request.headers.get("X-API-Token") != expected:
                 raise HTTPException(status_code=401, detail="Invalid API token.")
-            return Principal(name="setup", role=Role.ADMIN, authenticated=False)
+            return Principal(
+                name="setup",
+                role=Role.ADMIN,
+                authenticated=False,
+                workspace_id=selected_workspace(request, DEFAULT_WORKSPACE_ID, True),
+                platform_admin=True,
+            )
 
         raise HTTPException(status_code=401, detail="Authentication required.")
 
@@ -217,7 +280,17 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
         return dependency
 
+    def require_platform_admin(request: Request) -> Principal:
+        principal = get_principal(request)
+        if not principal.platform_admin:
+            raise HTTPException(
+                status_code=403,
+                detail="This action requires a platform administrator.",
+            )
+        return principal
+
     guarded = Depends(require_role(Role.VIEWER))
+    PPlatform = Annotated[Principal, Depends(require_platform_admin)]
     PView = Annotated[Principal, Depends(require_role(Role.VIEWER))]
     PAnalyst = Annotated[Principal, Depends(require_role(Role.ANALYST))]
     PResearcher = Annotated[Principal, Depends(require_role(Role.RESEARCHER))]
@@ -225,6 +298,12 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     def client_ip(request: Request) -> str:
         return request.client.host if request.client else "unknown"
+
+    def workspace_view(workspace_id: int) -> dict[str, Any]:
+        row = service.db.get_workspace(workspace_id)
+        if row is None:  # deleted while a session was still open
+            raise HTTPException(status_code=401, detail="Authentication required.")
+        return {"id": row["id"], "name": row["name"], "slug": row["slug"]}
 
     # ------------------------------------------------------------------
     # Meta
@@ -250,7 +329,12 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "setup_mode": service.setup_mode(),
             "authenticated": user is not None,
             "user": (
-                {"username": user["username"], "role": user["role"]}
+                {
+                    "username": user["username"],
+                    "role": user["role"],
+                    "platform_admin": bool(user["platform_admin"]),
+                    "workspace": workspace_view(int(user["workspace_id"])),
+                }
                 if user
                 else None
             ),
@@ -258,18 +342,33 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     @app.post("/api/auth/login")
     def login(payload: LoginRequest, request: Request) -> dict[str, Any]:
+        known = service.db.get_user_by_name(payload.username.strip())
+        workspace_id = int(known["workspace_id"]) if known else DEFAULT_WORKSPACE_ID
+
         try:
             token = service.authenticate(payload.username, payload.password)
         except AuthError as exc:
             service.audit(
-                payload.username, "login", f"from {client_ip(request)}", "fail"
+                workspace_id,
+                payload.username,
+                "login",
+                f"from {client_ip(request)}",
+                "fail",
             )
             raise HTTPException(status_code=401, detail=str(exc)) from exc
 
-        service.audit(payload.username, "login", f"from {client_ip(request)}")
+        service.audit(
+            workspace_id, payload.username, "login", f"from {client_ip(request)}"
+        )
         user = service.db.get_user_by_name(payload.username.strip())
         assert user is not None
-        return {"token": token, "role": user["role"], "username": user["username"]}
+        return {
+            "token": token,
+            "role": user["role"],
+            "username": user["username"],
+            "platform_admin": bool(user["platform_admin"]),
+            "workspace": workspace_view(int(user["workspace_id"])),
+        }
 
     @app.post("/api/auth/logout")
     def logout(request: Request) -> Response:
@@ -278,7 +377,9 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             user = service.resolve_session(token)
             service.logout(token)
             if user is not None:
-                service.audit(str(user["username"]), "logout", "")
+                service.audit(
+                    int(user["workspace_id"]), str(user["username"]), "logout", ""
+                )
         return Response(status_code=204)
 
     @app.get("/api/auth/me")
@@ -287,6 +388,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "username": principal.name,
             "role": principal.role.value,
             "authenticated": principal.authenticated,
+            "platform_admin": principal.platform_admin,
+            "workspace": workspace_view(principal.workspace_id),
         }
 
     # ------------------------------------------------------------------
@@ -295,24 +398,52 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     @app.get("/api/users")
     def list_users(principal: PAdmin) -> list[dict[str, Any]]:
-        return service.list_users()
+        return service.list_users(principal.workspace_id)
 
     @app.post("/api/users", status_code=201)
     def create_user(payload: UserCreate, request: Request) -> dict[str, Any]:
         # The very first user may be created in setup mode (no auth yet);
-        # afterwards, only an admin may create users.
-        if not service.setup_mode():
-            require_role(Role.ADMIN)(request)
-        actor = get_principal(request).name if not service.setup_mode() else "setup"
+        # afterwards, only an admin may create users, and only in the
+        # workspace that admin works in.
+        if service.setup_mode():
+            principal = get_principal(request)
+        else:
+            principal = require_role(Role.ADMIN)(request)
+
+        workspace_id = payload.workspace_id or principal.workspace_id
+
+        if not principal.platform_admin and (
+            workspace_id != principal.workspace_id or payload.platform_admin
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="This action requires a platform administrator.",
+            )
+
         try:
             user_id = service.create_user(
-                payload.username, payload.password, payload.role
+                payload.username,
+                payload.password,
+                payload.role,
+                workspace=workspace_id,
+                # In setup mode the service decides: the first administrator
+                # administers the installation.
+                platform_admin=(
+                    True
+                    if payload.platform_admin
+                    else None
+                    if service.setup_mode()
+                    else False
+                ),
             )
         except ServiceError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         service.audit(
-            actor, "user.create",
-            f"username={payload.username} role={payload.role}",
+            workspace_id,
+            principal.name,
+            "user.create",
+            f"username={payload.username} role={payload.role} "
+            f"platform_admin={payload.platform_admin}",
         )
         return {"id": user_id}
 
@@ -321,17 +452,71 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         user_id: int, principal: PAdmin, disabled: bool = True
     ) -> Response:
         try:
-            service.set_user_disabled(user_id, disabled)
+            service.set_user_disabled(
+                principal.workspace_id,
+                user_id,
+                disabled,
+                by_platform_admin=principal.platform_admin,
+            )
         except NotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ServiceError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         service.audit(
-            principal.name, "user.disable", f"user_id={user_id} disabled={disabled}"
+            principal.workspace_id,
+            principal.name,
+            "user.disable",
+            f"user_id={user_id} disabled={disabled}",
         )
         return Response(status_code=204)
 
     @app.get("/api/audit")
     def audit_log(principal: PAdmin) -> list[dict[str, Any]]:
-        return service.list_audit()
+        return service.list_audit(principal.workspace_id)
+
+    # ------------------------------------------------------------------
+    # Workspaces (platform administrator)
+    # ------------------------------------------------------------------
+
+    @app.get("/api/workspaces")
+    def list_workspaces(principal: PPlatform) -> list[dict[str, Any]]:
+        return service.list_workspaces()
+
+    @app.post("/api/workspaces", status_code=201)
+    def create_workspace(
+        payload: WorkspaceCreate, principal: PPlatform
+    ) -> dict[str, Any]:
+        try:
+            workspace = service.create_workspace(payload.name)
+        except ServiceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        service.audit(
+            DEFAULT_WORKSPACE_ID,
+            principal.name,
+            "workspace.create",
+            f"id={workspace['id']} slug={workspace['slug']}",
+        )
+        return workspace
+
+    @app.delete("/api/workspaces/{workspace_id}")
+    def delete_workspace(
+        workspace_id: int,
+        principal: PPlatform,
+        confirm: Annotated[str, Query(max_length=80)] = "",
+    ) -> dict[str, Any]:
+        try:
+            removed = service.delete_workspace(workspace_id, confirm)
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ServiceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        service.audit(
+            DEFAULT_WORKSPACE_ID,
+            principal.name,
+            "workspace.delete",
+            f"id={workspace_id} removed={removed}",
+        )
+        return {"deleted": workspace_id, "removed": removed}
 
     # ------------------------------------------------------------------
     # Modules
@@ -353,9 +538,9 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     # Targets
     # ------------------------------------------------------------------
 
-    @app.get("/api/targets", dependencies=[guarded])
-    def list_targets() -> list[dict[str, Any]]:
-        return service.list_targets()
+    @app.get("/api/targets")
+    def list_targets(principal: PView) -> list[dict[str, Any]]:
+        return service.list_targets(principal.workspace_id)
 
     @app.post("/api/targets", status_code=201)
     def create_target(payload: TargetCreate, principal: PResearcher) -> dict[str, Any]:
@@ -373,6 +558,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
         try:
             target_id = service.create_target(
+                principal.workspace_id,
                 name=payload.name,
                 base_url=payload.base_url,
                 model=payload.model,
@@ -402,7 +588,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         service.audit(
-            principal.name, "target.create",
+            principal.workspace_id, principal.name, "target.create",
             f"name={payload.name} type={target_type} "
             f"network_authorized={payload.allow_network} "
             f"private_network={payload.allow_private_network} "
@@ -410,27 +596,32 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         )
         return {"id": target_id}
 
-    @app.get("/api/target-options", dependencies=[guarded])
-    def target_options() -> dict[str, Any]:
-        return service.target_options()
+    @app.get("/api/target-options")
+    def target_options(principal: PView) -> dict[str, Any]:
+        return service.target_options(principal.workspace_id)
 
     @app.delete("/api/targets/{target_id}", status_code=204)
     def delete_target(target_id: int, principal: PResearcher) -> Response:
         try:
-            service.delete_target(target_id)
+            service.delete_target(principal.workspace_id, target_id)
         except NotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-        service.audit(principal.name, "target.delete", f"target_id={target_id}")
+        service.audit(
+            principal.workspace_id,
+            principal.name,
+            "target.delete",
+            f"target_id={target_id}",
+        )
         return Response(status_code=204)
 
     # ------------------------------------------------------------------
     # Assessments
     # ------------------------------------------------------------------
 
-    @app.get("/api/assessments", dependencies=[guarded])
-    def list_assessments() -> list[dict[str, Any]]:
-        return service.list_assessments()
+    @app.get("/api/assessments")
+    def list_assessments(principal: PView) -> list[dict[str, Any]]:
+        return service.list_assessments(principal.workspace_id)
 
     @app.post("/api/assessments", status_code=201)
     def create_assessment(
@@ -438,6 +629,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         try:
             record = service.start_assessment(
+                principal.workspace_id,
                 target_id=payload.target_id,
                 profile=payload.profile,
                 modules=payload.modules,
@@ -452,7 +644,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         service.audit(
-            principal.name, "assessment.create",
+            principal.workspace_id, principal.name, "assessment.create",
             f"id={record['id']} target={payload.target_id} "
             f"profile={payload.profile}",
         )
@@ -461,7 +653,9 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     @app.delete("/api/assessments/{assessment_id}", status_code=204)
     def delete_assessment(assessment_id: str, principal: PResearcher) -> Response:
         try:
-            result = service.delete_assessments([assessment_id])
+            result = service.delete_assessments(
+                principal.workspace_id, [assessment_id]
+            )
         except ServiceError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -479,7 +673,12 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                 status_code=404, detail="Assessment not found."
             )
 
-        service.audit(principal.name, "assessment.delete", f"id={assessment_id}")
+        service.audit(
+            principal.workspace_id,
+            principal.name,
+            "assessment.delete",
+            f"id={assessment_id}",
+        )
         return Response(status_code=204)
 
     @app.post("/api/assessments/delete-batch")
@@ -487,33 +686,35 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         payload: AssessmentDeleteBatch, principal: PResearcher
     ) -> dict[str, Any]:
         try:
-            result = service.delete_assessments(payload.ids)
+            result = service.delete_assessments(principal.workspace_id, payload.ids)
         except ServiceError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         service.audit(
-            principal.name, "assessment.delete_batch",
+            principal.workspace_id, principal.name, "assessment.delete_batch",
             f"requested={len(payload.ids)} deleted={result['deleted_count']}",
         )
         return result
 
-    @app.get("/api/assessments/{assessment_id}", dependencies=[guarded])
-    def get_assessment(assessment_id: str) -> dict[str, Any]:
+    @app.get("/api/assessments/{assessment_id}")
+    def get_assessment(assessment_id: str, principal: PView) -> dict[str, Any]:
         try:
-            return service.get_assessment(assessment_id)
+            return service.get_assessment(principal.workspace_id, assessment_id)
         except NotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    @app.get(
-        "/api/assessments/{assessment_id}/findings", dependencies=[guarded]
-    )
-    def assessment_findings(assessment_id: str) -> list[dict[str, Any]]:
+    @app.get("/api/assessments/{assessment_id}/findings")
+    def assessment_findings(
+        assessment_id: str, principal: PView
+    ) -> list[dict[str, Any]]:
         try:
-            service.get_assessment(assessment_id)
+            service.get_assessment(principal.workspace_id, assessment_id)
         except NotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-        return service.query_findings(assessment_id=assessment_id)
+        return service.query_findings(
+            principal.workspace_id, assessment_id=assessment_id
+        )
 
     @app.get("/api/assessments/{assessment_id}/report")
     def download_report(
@@ -523,7 +724,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     ) -> Response:
         try:
             content, media_type, filename = service.render_report(
-                assessment_id, format
+                principal.workspace_id, assessment_id, format
             )
         except NotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -531,7 +732,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         service.audit(
-            principal.name, "report.download",
+            principal.workspace_id, principal.name, "report.download",
             f"assessment={assessment_id} format={format}",
         )
 
@@ -547,8 +748,9 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     # Findings
     # ------------------------------------------------------------------
 
-    @app.get("/api/findings", dependencies=[guarded])
+    @app.get("/api/findings")
     def list_findings(
+        principal: PView,
         severity: str | None = None,
         confidence: str | None = None,
         category: str | None = None,
@@ -558,6 +760,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         limit: Annotated[int, Query(ge=1, le=500)] = 200,
     ) -> list[dict[str, Any]]:
         return service.query_findings(
+            principal.workspace_id,
             severity=severity,
             confidence=confidence,
             category=category,
@@ -567,10 +770,10 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             limit=limit,
         )
 
-    @app.get("/api/findings/{finding_id}", dependencies=[guarded])
-    def get_finding(finding_id: str) -> dict[str, Any]:
+    @app.get("/api/findings/{finding_id}")
+    def get_finding(finding_id: str, principal: PView) -> dict[str, Any]:
         try:
-            return service.get_finding(finding_id)
+            return service.get_finding(principal.workspace_id, finding_id)
         except NotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -580,6 +783,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         try:
             result = service.review_finding(
+                principal.workspace_id,
                 finding_id,
                 validation_status=payload.validation_status,
                 note=payload.note,
@@ -590,7 +794,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         service.audit(
-            principal.name, "finding.review",
+            principal.workspace_id, principal.name, "finding.review",
             f"id={finding_id} status={payload.validation_status}",
         )
         return result
@@ -642,13 +846,13 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     # Dashboard
     # ------------------------------------------------------------------
 
-    @app.get("/api/dashboard/summary", dependencies=[guarded])
-    def dashboard_summary() -> dict[str, Any]:
-        return service.dashboard_summary()
+    @app.get("/api/dashboard/summary")
+    def dashboard_summary(principal: PView) -> dict[str, Any]:
+        return service.dashboard_summary(principal.workspace_id)
 
-    @app.get("/api/dashboard/analytics", dependencies=[guarded])
-    def dashboard_analytics() -> dict[str, Any]:
-        return service.dashboard_analytics()
+    @app.get("/api/dashboard/analytics")
+    def dashboard_analytics(principal: PView) -> dict[str, Any]:
+        return service.dashboard_analytics(principal.workspace_id)
 
     # ------------------------------------------------------------------
     # Frontend (built SPA, if present)

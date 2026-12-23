@@ -58,10 +58,15 @@ React SPA (frontend/)  ──fetch──▶  FastAPI (nulltrace.web.api)
 
 ## Security posture
 
-- **Local-only by default.** Bind to 127.0.0.1. There is no multi-user
-  authentication, so do not expose the port publicly. Setting
-  `NULLTRACE_API_TOKEN` adds a shared-token header check
-  (`X-API-Token`) as a minimal guard for shared machines.
+- **Local-only by default.** Bind to 127.0.0.1. Until the first user is
+  created the dashboard is in setup mode and open to anyone who can reach
+  it; `NULLTRACE_API_TOKEN` adds a shared-token header check
+  (`X-API-Token`) for that window, including for creating the first user.
+- **Workspaces:** assistants, assessments, findings, reports, users and
+  the audit log belong to one workspace, and a user can reach only their
+  own. A platform administrator creates workspaces and can work inside
+  any of them. See [WORKSPACES.md](WORKSPACES.md) for how to test an
+  assistant for a customer, and for what the separation does not do.
 - **API keys:** targets store only the *name* of the environment
   variable holding the key. The key is read by the backend process at
   assessment time, registered with the redaction engine, and never
@@ -90,8 +95,11 @@ React SPA (frontend/)  ──fetch──▶  FastAPI (nulltrace.web.api)
   `NULLTRACE_` are always refused. Set
   `NULLTRACE_TARGET_ENV_ALLOWLIST` to restrict the names, and bind each
   name to the host it belongs to (`OPENAI_API_KEY@api.openai.com`) so an
-  allowed key cannot be pointed at a server a user controls. The policy is
-  checked when a target is registered and again when an assessment starts.
+  allowed key cannot be pointed at a server a user controls. Prefix an
+  entry with a workspace slug (`acme-corp:ACME_KEY@api.acme.example`) to
+  assign it to that workspace; a workspace other than Default can use
+  only variables assigned to it. The policy is checked when a target is
+  registered and again when an assessment starts.
 - **Private networks:** targets on private addresses are refused unless
   the operator sets `NULLTRACE_ALLOW_PRIVATE_TARGETS=1` *and* the target
   opts in. Explicit localhost is allowed without it (local-first tool);

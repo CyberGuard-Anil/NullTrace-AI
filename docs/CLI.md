@@ -19,7 +19,9 @@ All commands: `nulltrace --help`.
 | `nulltrace findings PATH [--severity LEVEL]` | list findings in a report |
 | `nulltrace validate-target --base-url URL [--api-key-env NAME]` | validate an endpoint without any network request |
 | `nulltrace serve` | start the web backend and dashboard |
-| `nulltrace user-add` | create a dashboard user |
+| `nulltrace user-add [--workspace SLUG] [--platform-admin]` | create a dashboard user, in the Default workspace unless one is named |
+| `nulltrace workspace-add NAME` | create a workspace for a customer or team (see [WORKSPACES.md](WORKSPACES.md)) |
+| `nulltrace workspace-list` | list workspaces with their slugs and contents |
 
 ## `assess` options
 

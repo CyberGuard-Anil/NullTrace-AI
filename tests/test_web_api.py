@@ -448,6 +448,7 @@ def test_running_assessment_cannot_be_deleted(tmp_path: Path) -> None:
 
     service = AssessmentService(tmp_path / "running.db")
     service.db.create_assessment(
+        1,
         "NTA-running-01",
         target_ref="target:1",
         target_name="t",
@@ -457,11 +458,11 @@ def test_running_assessment_cannot_be_deleted(tmp_path: Path) -> None:
         status="running",
     )
 
-    result = service.delete_assessments(["NTA-running-01"])
+    result = service.delete_assessments(1, ["NTA-running-01"])
 
     assert result["deleted_count"] == 0
     assert result["skipped_running"] == ["NTA-running-01"]
-    assert service.db.get_assessment("NTA-running-01") is not None
+    assert service.db.get_assessment(1, "NTA-running-01") is not None
 
 
 # --- Real assistants: provider types, markers, instrumentation ---------------

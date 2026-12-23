@@ -49,9 +49,8 @@ export function Settings() {
       <div>
         <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
         <p className="mt-1 text-sm text-tx-3">
-          Workspace preferences for this browser. Target API keys are
-          configured as environment variables on the backend host — never
-          here.
+          Preferences for this browser. Credentials of the assistants you
+          test are managed under Access &amp; Secrets, never here.
         </p>
       </div>
 
@@ -134,19 +133,22 @@ export function Settings() {
       </Card>
 
       <Card>
-        <CardHeader title="API target credentials" />
+        <CardHeader title="Where target credentials live" />
         <div className="space-y-2 px-5 py-4 text-xs leading-relaxed text-tx-2">
           <p>
-            Provider API keys are read by the <em>backend</em> from the
-            environment variable named on each target, at assessment time:
+            <strong className="text-tx-1">In the secrets vault:</strong> a
+            workspace admin stores the key under Access &amp; Secrets. It is
+            kept encrypted, bound to the host it may be sent to, and cannot be
+            read back.
           </p>
-          <pre className="overflow-x-auto rounded-lg border border-line bg-ink-900 px-3 py-2 font-mono text-[11px] text-tx-2">
-            export OPENAI_API_KEY=…   # on the machine running the backend
-          </pre>
           <p>
-            Keys are never stored in the database, never sent to or from the
-            browser, never logged, and redacted from all evidence and
-            reports.
+            <strong className="text-tx-1">Or in a server variable:</strong>{" "}
+            the operator sets the key in the environment of the NullTrace
+            server and a target names that variable.
+          </p>
+          <p>
+            Either way the key is used only when an assessment runs, is not
+            written to logs, and is redacted from evidence and reports.
           </p>
         </div>
       </Card>

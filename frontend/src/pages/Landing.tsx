@@ -227,7 +227,7 @@ function HeroPreview() {
           { label: "Critical", value: "1", tone: "text-red-300" },
         ].map((stat) => (
           <div key={stat.label} className="rounded-xl border border-line bg-ink-900/70 px-4 py-3">
-            <p className="text-[10px] uppercase tracking-wider text-tx-3">{stat.label}</p>
+            <p className="text-[11px] uppercase tracking-wider text-tx-3">{stat.label}</p>
             <p className={`mt-1 text-xl font-semibold tabular-nums ${stat.tone}`}>{stat.value}</p>
           </div>
         ))}
@@ -393,7 +393,7 @@ export function Landing() {
                 <div className="card w-full px-4 py-3 text-center lg:w-auto">
                   <node.icon className="mx-auto h-4 w-4 text-mint-300" aria-hidden />
                   <p className="mt-1.5 text-xs font-semibold">{node.label}</p>
-                  <p className="font-mono text-[10px] text-tx-3">{node.sub}</p>
+                  <p className="font-mono text-[11px] text-tx-3">{node.sub}</p>
                 </div>
                 {index < nodes.length - 1 ? (
                   <ArrowRight className="h-4 w-4 rotate-90 text-tx-3 lg:rotate-0" aria-hidden />

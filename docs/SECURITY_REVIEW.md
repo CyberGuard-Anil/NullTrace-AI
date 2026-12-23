@@ -98,6 +98,41 @@ Controls:
 6. The background thread that runs an assessment is not limited per
    workspace; one workspace can occupy the server.
 
+### Encryption at rest and the secrets vault (added after 0.6.0)
+
+Internal review only; 16 tests in `test_encryption.py`, including an
+end-to-end run in which a vault secret authenticates to a mocked endpoint
+and is then searched for in every response and in the database file.
+
+Controls:
+- AES-256-GCM (`cryptography`), fresh 96-bit random nonce per value,
+  associated data naming the record and workspace;
+- envelope keys: a random data key per workspace, wrapped by the
+  operator's master key; rotation re-wraps keys in one transaction;
+- fail closed: a malformed key, a missing key for an encrypted database,
+  or a wrong key stops the server at start-up;
+- vault values are write-only over the API, host-bound (checked at
+  registration and at every run), workspace-scoped, never read from the
+  environment, rejected when they contain control characters, and never
+  echoed in an error response;
+- a vault-backed target gets exactly its one credential; the adapter does
+  not consult the environment for it.
+
+**Unresolved / reviewer attention required:**
+1. No independent cryptographic review.
+2. The master key is an environment variable in the server process; no
+   KMS or HSM, no memory protection. Compromise of the host is compromise
+   of the data.
+3. Random nonces with one long-lived data key per workspace: safe far
+   beyond the volumes SQLite will hold, but there is no automatic data-key
+   rotation.
+4. Metadata (names, endpoints, titles, audit log, error text) is not
+   encrypted, and the number and size of stored values is visible.
+5. Decrypted values live in process memory and in HTTP responses; TLS is
+   the deployment's responsibility.
+6. `encrypt-db` and key rotation are meant to run with the server
+   stopped; running them against a busy server is not tested.
+
 ## Real-target adapters and target files (added in 0.6.0)
 
 Reviewed internally only. Tests: `tests/test_http_base.py`,

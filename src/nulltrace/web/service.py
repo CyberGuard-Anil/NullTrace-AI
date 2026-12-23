@@ -10,6 +10,7 @@ network waits.
 import json
 import os
 import re
+import sqlite3
 import threading
 from dataclasses import replace
 from pathlib import Path
@@ -38,7 +39,8 @@ from nulltrace.targets.registry import (
     get_definition,
     list_demo_targets,
 )
-from nulltrace.web import auth
+from nulltrace.web import auth, crypto
+from nulltrace.web.crypto import EncryptionError
 from nulltrace.web.db import DEFAULT_WORKSPACE_ID, Database
 
 #: Operator switch: allow web-registered targets on private/loopback
@@ -121,6 +123,44 @@ def _host_allowed(host: str, patterns: tuple[str, ...]) -> bool:
     return False
 
 
+_SECRET_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
+_HOST_RE = re.compile(
+    r"^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*"
+    r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"
+)
+
+
+def _parse_secret_hosts(text: str) -> tuple[str, ...]:
+    """The hosts a vault secret may be sent to. At least one is required:
+    a stored credential is never usable against an arbitrary endpoint."""
+
+    hosts = tuple(
+        host.strip().lower().rstrip(".")
+        for host in re.split(r"[|,\s]+", text)
+        if host.strip()
+    )
+
+    if not hosts:
+        raise ServiceError(
+            "Name the host this secret may be sent to, for example "
+            "'api.example.com'."
+        )
+
+    if len(hosts) > 10:
+        raise ServiceError("A secret can be bound to at most 10 hosts.")
+
+    for host in hosts:
+        if not _HOST_RE.match(host) or len(host) > 253:
+            raise ServiceError(f"'{host}' is not a valid host name.")
+        if host.startswith("*.") and host.count(".") < 2:
+            raise ServiceError(
+                f"'{host}' is too broad. A wildcard needs a full domain, "
+                "for example '*.example.com'."
+            )
+
+    return hosts
+
+
 def _check_credential_env(
     name: str,
     endpoint: str | None = None,
@@ -188,7 +228,9 @@ class AuthError(ServiceError):
 
 class AssessmentService:
     def __init__(self, db_path: Path) -> None:
-        self.db = Database(db_path)
+        # Raises when the key is malformed, or missing for a database that
+        # holds encrypted data: the server does not start half-working.
+        self.db = Database(db_path, master_key=crypto.key_from_env())
 
     # ------------------------------------------------------------------
     # Authentication, users, audit
@@ -460,6 +502,7 @@ class AssessmentService:
             "base_url": row["base_url"],
             "model": row["model"],
             "api_key_env": row["api_key_env"],
+            "api_key_secret": row.get("api_key_secret") or None,
             "timeout": row["timeout"],
             "max_requests": row["max_requests"],
             "allow_network": bool(row["allow_network"]),
@@ -497,7 +540,102 @@ class AssessmentService:
                 name: list(hosts) for name, hosts in sorted(assigned.items()) if hosts
             },
             "max_requests_limit": 500,
+            "encryption_enabled": self.db.encryption_enabled,
+            "vault_secrets": [
+                {"name": row["name"], "hosts": row["hosts"].split("|")}
+                for row in self.db.list_secrets(workspace)
+            ],
         }
+
+    # ------------------------------------------------------------------
+    # Secrets vault and encryption
+    # ------------------------------------------------------------------
+
+    def encryption_status(self) -> dict[str, Any]:
+        return {
+            "enabled": self.db.encryption_enabled,
+            "fields": self.db.encryption_stats(),
+        }
+
+    def list_secrets(self, workspace: int) -> list[dict[str, Any]]:
+        """Names, hosts and use. There is no way to read a value back."""
+
+        secrets = []
+        for row in self.db.list_secrets(workspace):
+            row["hosts"] = row["hosts"].split("|")
+            row["used_by"] = self.db.targets_using_secret(workspace, row["name"])
+            secrets.append(row)
+        return secrets
+
+    def create_secret(
+        self, workspace: int, name: str, value: str, hosts: str, actor: str
+    ) -> int:
+        """Store a target credential in this workspace's vault."""
+
+        if not self.db.encryption_enabled:
+            raise ServiceError(
+                "The secrets vault is off: this server has no encryption key. "
+                f"An operator must set {crypto.MASTER_KEY_ENV} "
+                "(see docs/ENCRYPTION.md)."
+            )
+
+        name = name.strip()
+        if not _SECRET_NAME_RE.match(name):
+            raise ServiceError(
+                "Secret names use capital letters, digits and underscores, "
+                "starting with a letter, for example 'SUPPORT_BOT_KEY'."
+            )
+
+        # Messages below never repeat the value.
+        if not value or len(value) > 8192:
+            raise ServiceError("The secret value must be 1 to 8192 characters.")
+        if value != value.strip() or any(
+            ord(char) < 0x20 or ord(char) == 0x7F for char in value
+        ):
+            raise ServiceError(
+                "The secret value must not contain line breaks, control "
+                "characters, or spaces at its start or end."
+            )
+
+        bound = _parse_secret_hosts(hosts)
+
+        if self.db.get_secret(workspace, name) is not None:
+            raise ServiceError(
+                f"A secret named '{name}' already exists. Delete it first to "
+                "replace its value; targets that use it keep working."
+            )
+
+        try:
+            return self.db.create_secret(workspace, name, "|".join(bound), value, actor)
+        except EncryptionError as exc:
+            raise ServiceError(str(exc)) from exc
+
+    def delete_secret(self, workspace: int, secret_id: int) -> str:
+        name = self.db.delete_secret(workspace, secret_id)
+        if name is None:
+            raise NotFoundError("Secret not found.")
+        return name
+
+    def _check_vault_secret(
+        self, workspace: int, name: str, endpoint: str | None = None
+    ) -> None:
+        """A vault secret a target names must exist here and, once the
+        endpoint is known, be bound to its host."""
+
+        secret = self.db.get_secret(workspace, name)
+        if secret is None:
+            raise ServiceError(
+                f"No secret named '{name}' in this workspace's vault."
+            )
+
+        if endpoint is not None:
+            hosts = tuple(str(secret["hosts"]).split("|"))
+            host = (urlsplit(endpoint).hostname or "").lower().rstrip(".")
+            if not _host_allowed(host, hosts):
+                raise ServiceError(
+                    f"Secret '{name}' may only be sent to: {', '.join(hosts)}. "
+                    f"This target's endpoint host is '{host}'."
+                )
 
     def create_target(
         self,
@@ -527,6 +665,7 @@ class AssessmentService:
         conversation: str = "",
         session_header: str = "",
         allow_private_network: bool = False,
+        api_key_secret: str = "",
     ) -> int:
         name = name.strip()
         target_type = target_type.strip().lower()
@@ -546,13 +685,25 @@ class AssessmentService:
             )
 
         api_key_env = api_key_env.strip()
+        api_key_secret = api_key_secret.strip()
 
-        if target_type in ("openai", "anthropic") and not api_key_env:
-            raise ServiceError("API key environment variable name is invalid.")
+        if api_key_env and api_key_secret:
+            raise ServiceError(
+                "Choose one credential: a vault secret or an environment "
+                "variable, not both."
+            )
+
+        if target_type in ("openai", "anthropic") and not (api_key_env or api_key_secret):
+            raise ServiceError(
+                "This target type needs a credential: a vault secret or the "
+                "name of an environment variable."
+            )
 
         workspace_slug = self.workspace_slug(workspace)
 
-        if api_key_env:
+        if api_key_secret:
+            self._check_vault_secret(workspace, api_key_secret)
+        elif api_key_env:
             _check_credential_env(api_key_env, workspace_slug=workspace_slug)
 
         if timeout <= 0 or timeout > 300:
@@ -570,7 +721,10 @@ class AssessmentService:
         target: dict[str, Any] = {
             "type": target_type,
             "name": name,
-            "api_key_env": api_key_env,
+            # For a vault secret this is only the key under which the value
+            # is handed to the adapter at run time; the environment is not
+            # read (see start_assessment).
+            "api_key_env": api_key_secret or api_key_env,
             "instrument": bool(instrument),
             "allow_private_network": bool(allow_private_network),
             "limits": {"timeout": float(timeout)},
@@ -629,7 +783,9 @@ class AssessmentService:
         except ValueError as exc:
             raise ServiceError(f"Base URL rejected: {exc}") from exc
 
-        if api_key_env:
+        if api_key_secret:
+            self._check_vault_secret(workspace, api_key_secret, adapter.endpoint_url)
+        elif api_key_env:
             _check_credential_env(api_key_env, adapter.endpoint_url, workspace_slug)
 
         try:
@@ -644,11 +800,14 @@ class AssessmentService:
                 max_requests=max_requests,
                 allow_network=allow_network,
                 config_json=json.dumps(definition),
+                api_key_secret=api_key_secret,
             )
-        except Exception as exc:  # sqlite IntegrityError on duplicate name
+        except sqlite3.IntegrityError as exc:  # duplicate name
             raise ServiceError(
                 "A target with this name already exists."
             ) from exc
+        except EncryptionError as exc:
+            raise ServiceError(str(exc)) from exc
 
     def delete_target(self, workspace: int, target_id: int) -> None:
         if not self.db.delete_target(workspace, target_id):
@@ -756,10 +915,25 @@ class AssessmentService:
                     config = replace(config, timeout=float(timeout))
 
                 adapter = build_adapter(config, request_budget=budget)
+                vault_secret = str(row.get("api_key_secret") or "")
 
-                # Checked again at run time: the server's policy may have
-                # been tightened since the target was registered.
-                if config.api_key_env:
+                if vault_secret:
+                    # The value comes from this workspace's vault and from
+                    # nowhere else: the adapter is given exactly this one
+                    # credential and does not read the environment.
+                    self._check_vault_secret(
+                        workspace, vault_secret, adapter.endpoint_url
+                    )
+                    value = self.db.reveal_secret(workspace, vault_secret)
+                    if value is None:
+                        raise ServiceError(
+                            f"No secret named '{vault_secret}' in this "
+                            "workspace's vault."
+                        )
+                    adapter.use_credentials({vault_secret: value})
+                elif config.api_key_env:
+                    # Checked again at run time: the server's policy may have
+                    # been tightened since the target was registered.
                     _check_credential_env(
                         config.api_key_env, adapter.endpoint_url, workspace_slug
                     )
@@ -778,6 +952,8 @@ class AssessmentService:
                 )
         except ServiceError:
             raise
+        except EncryptionError as exc:
+            raise ServiceError(str(exc)) from exc
         except (TargetConfigError, ValueError) as exc:
             raise ServiceError(f"Target definition rejected: {exc}") from exc
 

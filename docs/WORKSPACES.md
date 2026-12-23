@@ -29,20 +29,25 @@ as for something that does not exist, so ids cannot be probed.
 
 ## Running an engagement for a customer
 
-In the dashboard, under **Workspaces & Users**:
+In the dashboard, under **Access & Secrets**:
 
-1. **Create a workspace** with the customer's name and **open** it. The
-   chip at the top of every page shows which workspace you are in.
-2. **Register the customer's assistant** under Targets. If the endpoint
-   needs a key, the customer's key is set as an environment variable on
-   the NullTrace server and assigned to their workspace (next section).
-3. **Run the assessment** and review the findings.
-4. **Add a user for the customer**, normally with the `viewer` role
+1. **Create a workspace** with the customer's name and **open** it. A
+   banner on every page says which workspace you are working in.
+2. **Store the customer's API key** in that workspace's secrets vault,
+   bound to the host of their assistant (needs an encryption key on the
+   server, see [ENCRYPTION.md](ENCRYPTION.md)). Without the vault, the
+   key is set as an environment variable on the server and assigned to
+   the workspace (next section).
+3. **Register the customer's assistant** under Targets, choosing that
+   secret as its credential.
+4. **Run the assessment** and review the findings.
+5. **Add a user for the customer**, normally with the `viewer` role
    (`analyst` if they should review findings themselves). They sign in
    and see only their own workspace.
-5. **When the engagement ends, delete the workspace.** This removes its
-   users, assistants, assessments, findings and audit log. The name has
-   to be typed to confirm, and it cannot be undone.
+6. **When the engagement ends, delete the workspace.** This removes its
+   users, assistants, assessments, findings, secrets, audit log and
+   encryption key. The name has to be typed to confirm, and it cannot be
+   undone.
 
 The same from the command line:
 
@@ -60,6 +65,10 @@ Only test an assistant with the written authorization of its owner; see
 [ETHICS_AND_AUTHORIZATION.md](ETHICS_AND_AUTHORIZATION.md).
 
 ## Credentials per workspace
+
+The secrets vault ([ENCRYPTION.md](ENCRYPTION.md)) is the simpler way: a
+secret belongs to the workspace it was stored in. The rest of this section
+is about credentials given as environment variables on the server.
 
 A target names an environment variable; the server sends that variable's
 value to the target's endpoint. On an installation with several
@@ -95,17 +104,18 @@ Read this before putting more than one customer on an installation.
   and one server process. It has had no independent security review. A
   customer who needs hard separation should get an installation of their
   own.
-- **Nothing is encrypted at rest.** System prompts, responses kept as
-  evidence and reports are stored in clear text in the database file.
-  Anyone who can read the server's disk can read every workspace. Use
-  disk encryption on the server, and do not put real secrets into a
-  system prompt.
+- **Encryption at rest is off until the operator sets a key.** With
+  `NULLTRACE_ENCRYPTION_KEY` set, system prompts, reports, findings and
+  vault secrets are encrypted with a key per workspace; names, endpoints
+  and other metadata are not. Without it everything is clear text in the
+  database file. See [ENCRYPTION.md](ENCRYPTION.md).
 - **The platform administrator and the server operator see everything.**
   The separation is between customers, not between a customer and you.
-- **Customers cannot enter their own API keys.** A key reaches the server
-  only as an environment variable set by the operator, who therefore
-  handles the customer's key. Ask for a key that is limited to the test
-  and revoked afterwards.
+- **Storing a key needs the workspace admin role.** A customer can enter
+  their own key in the vault only if you give them that role, which also
+  lets them register targets and run assessments. Otherwise the operator
+  enters it. Either way, ask for a key that is limited to the test and
+  revoked afterwards.
 - **Give customers the viewer or analyst role.** A researcher can
   register targets, including `http://localhost` endpoints on the
   NullTrace server itself (see [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md)).
@@ -114,7 +124,8 @@ Read this before putting more than one customer on an installation.
   workspace admin that the name exists somewhere.
 - **Deleting a workspace deletes its rows** and overwrites them in the
   database file. Copies in backups, in downloaded reports and in server
-  logs are not touched.
+  logs are not touched; with encryption on, a backup's copy of the
+  workspace stays readable to whoever has both the backup and the key.
 - **Shared, read-only material is not per workspace:** the security
   modules, the Demo Lab targets and the AI CVE catalogue.
 - No per-workspace quotas, rate limits or usage accounting.

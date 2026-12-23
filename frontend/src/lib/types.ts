@@ -110,6 +110,10 @@ export interface TargetOptions {
   credential_env_allowlist: string[] | null;
   credential_env_hosts?: Record<string, string[]>;
   max_requests_limit: number;
+  /** Whether the server has an encryption key (the vault needs one). */
+  encryption_enabled?: boolean;
+  /** Credentials in this workspace's vault: names and hosts, never values. */
+  vault_secrets?: { name: string; hosts: string[] }[];
 }
 
 export interface TargetCreatePayload {
@@ -118,6 +122,8 @@ export interface TargetCreatePayload {
   base_url: string;
   model: string;
   api_key_env: string;
+  /** Name of a vault secret to authenticate with, instead of api_key_env. */
+  api_key_secret?: string;
   timeout: number;
   max_requests: number;
   allow_network: boolean;
@@ -140,6 +146,7 @@ export interface Target {
   base_url: string | null;
   model: string | null;
   api_key_env: string | null;
+  api_key_secret?: string | null;
   timeout: number | null;
   max_requests: number | null;
   allow_network: boolean;

@@ -33,7 +33,9 @@ export default {
         tx: {
           1: "#f2f2f8",
           2: "#a5a6c0",
-          3: "#6e7090",
+          // Secondary labels and help text. 5.6:1 on the page background,
+          // so 11-12px text passes WCAG AA (the previous #6e7090 was 4.2:1).
+          3: "#8587a8",
         },
       },
       fontFamily: {

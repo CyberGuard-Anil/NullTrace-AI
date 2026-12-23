@@ -1,12 +1,17 @@
 import { Link } from "react-router-dom";
 import {
   Activity,
+  ArrowRight,
+  Crosshair,
+  FileText,
   ListChecks,
+  Play,
   ShieldAlert,
   ShieldX,
 } from "lucide-react";
 import { api } from "../../lib/api";
 import { useAsync } from "../../lib/useAsync";
+import { useSession } from "../../lib/session";
 import {
   Card,
   CardHeader,
@@ -22,6 +27,8 @@ import { CategoryBars, HistoryChart, SeverityDonut } from "../../components/char
 import { timeAgo } from "../../lib/format";
 
 export function Overview() {
+  const { me, can } = useSession();
+  const canRun = can("researcher");
   const summary = useAsync(() => api.dashboardSummary(), []);
   const analytics = useAsync(() => api.dashboardAnalytics(), []);
 
@@ -38,26 +45,52 @@ export function Overview() {
   if (data.assessments_total === 0) {
     return (
       <div className="space-y-6">
-        <PageTitle />
-        <Card>
-          <EmptyState
-            icon={<Activity className="h-7 w-7" aria-hidden />}
-            title="No assessments yet"
-            detail="Run your first assessment against the bundled offline mock target — no credentials or network access required."
-            action={
-              <Link to="/app/assessments" className="btn-primary">
-                Create assessment
-              </Link>
-            }
-          />
-        </Card>
+        <PageTitle workspace={me.workspace.name} canRun={false} />
+        {canRun ? (
+          <GettingStarted />
+        ) : (
+          <Card>
+            <EmptyState
+              icon={<Activity className="h-7 w-7" aria-hidden />}
+              title="Nothing has been tested here yet"
+              detail="Results appear on this page as soon as an assessment has been run in this workspace."
+            />
+          </Card>
+        )}
       </div>
     );
   }
 
+  const urgent = (severity["critical"] ?? 0) + (severity["high"] ?? 0);
+  const pending = data.findings_by_validation["pending_review"] ?? 0;
+
   return (
     <div className="space-y-6">
-      <PageTitle />
+      <PageTitle workspace={me.workspace.name} canRun={canRun} />
+
+      {/* The one thing to do next, in a sentence. */}
+      {pending > 0 ? (
+        <Link
+          to="/app/findings?validation_status=pending_review"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/25 bg-amber-400/10 px-4 py-3 hover:bg-amber-400/15"
+        >
+          <p className="text-sm text-amber-100">
+            <strong className="font-semibold">
+              {pending} finding{pending === 1 ? " is" : "s are"} waiting for
+              review.
+            </strong>{" "}
+            <span className="text-amber-200/80">
+              {urgent > 0
+                ? `${urgent} finding${urgent === 1 ? " is" : "s are"} rated critical or high. `
+                : ""}
+              A finding is a lead until a person confirms it.
+            </span>
+          </p>
+          <span className="flex items-center gap-1 text-xs font-medium text-amber-100">
+            Review findings <ArrowRight className="h-3.5 w-3.5" aria-hidden />
+          </span>
+        </Link>
+      ) : null}
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
@@ -203,13 +236,86 @@ export function Overview() {
   );
 }
 
-function PageTitle() {
+function PageTitle({
+  workspace,
+  canRun,
+}: {
+  workspace: string;
+  canRun: boolean;
+}) {
   return (
-    <div>
-      <h1 className="text-xl font-semibold tracking-tight">Overview</h1>
-      <p className="mt-1 text-sm text-tx-3">
-        Live data from your local assessment workspace.
-      </p>
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h1 className="text-xl font-semibold tracking-tight">Overview</h1>
+        <p className="mt-1 text-sm text-tx-2">
+          Security posture of the assistants tested in {workspace}.
+        </p>
+      </div>
+      {canRun ? (
+        <Link to="/app/assessments" className="btn-primary">
+          <Play className="h-4 w-4" aria-hidden /> New assessment
+        </Link>
+      ) : null}
     </div>
+  );
+}
+
+// First run: the three steps from nothing to a report, each one a link to
+// where it is done.
+function GettingStarted() {
+  const steps = [
+    {
+      icon: Crosshair,
+      title: "Add your assistant",
+      detail:
+        "Give its endpoint and, if it has one, its system prompt. Or skip this and practise on a built-in target.",
+      to: "/app/targets",
+      action: "Go to Targets",
+    },
+    {
+      icon: Play,
+      title: "Run an assessment",
+      detail:
+        "Pick a profile. NullTrace sends a bounded number of probes and records every request and response.",
+      to: "/app/assessments",
+      action: "Go to Assessments",
+    },
+    {
+      icon: FileText,
+      title: "Review and report",
+      detail:
+        "Confirm or reject each finding against its evidence, then download the report.",
+      to: "/app/findings",
+      action: "Go to Findings",
+    },
+  ];
+
+  return (
+    <Card>
+      <CardHeader
+        title="Test your first assistant"
+        subtitle="Three steps. The built-in practice targets need no credentials and no network."
+      />
+      <ol className="grid gap-px overflow-hidden rounded-b-2xl bg-line md:grid-cols-3">
+        {steps.map(({ icon: Icon, title, detail, to, action }, index) => (
+          <li key={title} className="flex flex-col gap-3 bg-ink-850 px-5 py-5">
+            <div className="flex items-center gap-3">
+              <span className="flex h-7 w-7 items-center justify-center rounded-full border border-violet-400/40 bg-violet-500/15 text-xs font-semibold text-violet-200">
+                {index + 1}
+              </span>
+              <Icon className="h-4 w-4 text-tx-2" aria-hidden />
+              <h3 className="text-sm font-semibold text-tx-1">{title}</h3>
+            </div>
+            <p className="flex-1 text-xs leading-relaxed text-tx-2">{detail}</p>
+            <Link
+              to={to}
+              className="flex items-center gap-1 text-xs font-medium text-violet-300 hover:text-violet-200"
+            >
+              {action} <ArrowRight className="h-3.5 w-3.5" aria-hidden />
+            </Link>
+          </li>
+        ))}
+      </ol>
+    </Card>
   );
 }

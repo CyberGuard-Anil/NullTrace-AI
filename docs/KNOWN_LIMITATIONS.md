@@ -95,10 +95,16 @@ are in IMPLEMENTATION_STATUS.md; this document is the counterweight.
   implemented or load-tested.
 - **Workspaces separate customers inside one database and one process.**
   The separation is enforced by the application and tested, not by
-  separate databases, and has had no independent review. Data is not
-  encrypted at rest, the platform administrator sees every workspace, and
-  customers cannot enter their own API keys (the operator sets them as
-  environment variables). Details: [WORKSPACES.md](WORKSPACES.md).
+  separate databases, and has had no independent review. The platform
+  administrator sees every workspace. Details:
+  [WORKSPACES.md](WORKSPACES.md).
+- **Encryption at rest is optional and covers content, not metadata.**
+  It is off until `NULLTRACE_ENCRYPTION_KEY` is set. It protects the
+  database file, not a running server: the key is an environment
+  variable, there is no key-management-service integration, and whoever
+  controls the server can read everything. Target names, endpoints,
+  finding titles and the audit log are not encrypted. A lost key means
+  lost data. Details: [ENCRYPTION.md](ENCRYPTION.md).
 - **No password-reset flow, email, or SSO.** Admins manage accounts
   directly.
 - **Loopback targets are allowed in the web platform.** The dashboard is
@@ -122,7 +128,8 @@ are in IMPLEMENTATION_STATUS.md; this document is the counterweight.
   role, so this is not a privilege boundary, but the stored value is not a
   cap.
 - **System prompts entered in the dashboard are stored in the SQLite
-  database in clear text.** Do not put real secrets in a system prompt.
+  database, in clear text unless encryption is turned on.** Do not put
+  real secrets in a system prompt.
 - **Transport uses private HTTPCore interfaces** pinned to specific
   dependency versions; SSRF-proof behavior is not claimed and the layer
   has not had an independent external review.

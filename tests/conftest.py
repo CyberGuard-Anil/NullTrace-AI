@@ -13,3 +13,6 @@ os.environ["_TYPER_FORCE_DISABLE_TERMINAL"] = "1"
 # Rich reads these itself and would style the output regardless.
 os.environ.pop("FORCE_COLOR", None)
 os.environ.pop("PY_COLORS", None)
+# Tests decide for themselves whether stored data is encrypted.
+os.environ.pop("NULLTRACE_ENCRYPTION_KEY", None)
+os.environ.pop("NULLTRACE_ENCRYPTION_KEY_OLD", None)

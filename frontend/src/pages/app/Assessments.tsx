@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { api, ApiError } from "../../lib/api";
 import { useAsync } from "../../lib/useAsync";
+import { useSession } from "../../lib/session";
 import type { AssessmentRecord, ModuleInfo, Target } from "../../lib/types";
 import {
   Card,
@@ -22,6 +23,7 @@ import { formatDateTime } from "../../lib/format";
 import { getDefaults } from "./Settings";
 
 export function Assessments() {
+  const canRun = useSession().can("researcher");
   const assessments = useAsync(() => api.assessments(), []);
   const [showCreate, setShowCreate] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
@@ -100,31 +102,14 @@ export function Assessments() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            className="btn-danger"
-            disabled={selected.length === 0 || deleting}
-            onClick={() => setConfirmDelete(selected)}
-          >
-            <Trash2 className="h-4 w-4" aria-hidden /> Delete selected
-            {selected.length > 0 ? ` (${selected.length})` : ""}
-          </button>
-          <button
-            type="button"
-            className="btn-ghost"
-            disabled={selected.length !== 2}
-            title="Select exactly two assessments to compare"
-            onClick={() => setShowCompare(true)}
-          >
-            <GitCompareArrows className="h-4 w-4" aria-hidden /> Compare
-            {selected.length > 0 ? ` (${Math.min(selected.length, 2)}/2)` : ""}
-          </button>
           <button type="button" className="btn-ghost" onClick={assessments.reload}>
             <RefreshCw className="h-4 w-4" aria-hidden /> Refresh
           </button>
-          <button type="button" className="btn-primary" onClick={() => setShowCreate(true)}>
-            <Plus className="h-4 w-4" aria-hidden /> New assessment
-          </button>
+          {canRun ? (
+            <button type="button" className="btn-primary" onClick={() => setShowCreate(true)}>
+              <Plus className="h-4 w-4" aria-hidden /> New assessment
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -142,11 +127,48 @@ export function Assessments() {
       ) : null}
 
       {selected.length > 0 ? (
-        <p className="text-xs text-tx-3">
-          {selected.length} of {loadedIds.length} loaded assessments selected.
-          “Select all” applies to the {loadedIds.length} loaded (most recent)
-          records shown here, not to anything beyond this list.
-        </p>
+        <div
+          role="region"
+          aria-label="Selected assessments"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-violet-400/30 bg-violet-500/10 px-4 py-2.5"
+        >
+          <p className="text-sm text-tx-1">
+            <span className="font-semibold">{selected.length}</span> of{" "}
+            {loadedIds.length} selected
+            <span className="ml-2 text-xs text-tx-2">
+              {selected.length === 2
+                ? ""
+                : "Select exactly two to compare them."}
+            </span>
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="btn-ghost py-1.5"
+              disabled={selected.length !== 2}
+              onClick={() => setShowCompare(true)}
+            >
+              <GitCompareArrows className="h-4 w-4" aria-hidden /> Compare
+            </button>
+            {canRun ? (
+              <button
+                type="button"
+                className="btn-danger py-1.5"
+                disabled={deleting}
+                onClick={() => setConfirmDelete(selected)}
+              >
+                <Trash2 className="h-4 w-4" aria-hidden /> Delete {selected.length}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="btn-ghost py-1.5"
+              onClick={() => setSelected([])}
+            >
+              Clear
+            </button>
+          </div>
+        </div>
       ) : null}
 
       <Card>
@@ -157,11 +179,17 @@ export function Assessments() {
         ) : !assessments.data || assessments.data.length === 0 ? (
           <EmptyState
             title="No assessments yet"
-            detail="Start with the offline mock target — it needs no credentials and no network."
+            detail={
+              canRun
+                ? "Run one against a built-in practice target (no credentials, no network), or against your own assistant from Targets."
+                : "Assessments run in this workspace will appear here."
+            }
             action={
-              <button type="button" className="btn-primary" onClick={() => setShowCreate(true)}>
-                Create assessment
-              </button>
+              canRun ? (
+                <button type="button" className="btn-primary" onClick={() => setShowCreate(true)}>
+                  New assessment
+                </button>
+              ) : undefined
             }
           />
         ) : (
@@ -181,12 +209,11 @@ export function Assessments() {
                       className="h-4 w-4 rounded border-line bg-ink-900 accent-violet-500"
                     />
                   </th>
-                  <th className="px-5 py-3 font-medium">Assessment</th>
-                  <th className="px-5 py-3 font-medium">Target</th>
+                  <th className="px-3 py-3 font-medium">Assessment</th>
                   <th className="px-5 py-3 font-medium">Profile</th>
-                  <th className="px-5 py-3 font-medium">Checks</th>
-                  <th className="px-5 py-3 font-medium">Findings</th>
-                  <th className="px-5 py-3 font-medium">Created</th>
+                  <th className="px-5 py-3 text-right font-medium">Findings</th>
+                  <th className="px-5 py-3 text-right font-medium">Checks</th>
+                  <th className="px-5 py-3 font-medium">Started</th>
                   <th className="px-5 py-3 font-medium">Status</th>
                   <th className="px-5 py-3 font-medium">
                     <span className="sr-only">Actions</span>
@@ -205,23 +232,36 @@ export function Assessments() {
                         className="h-4 w-4 rounded border-line bg-ink-900 accent-violet-500"
                       />
                     </td>
-                    <td className="px-5 py-3">
+                    <td className="max-w-[26rem] px-3 py-3">
                       <Link
                         to={`/app/assessments/${item.id}`}
-                        className="font-mono text-xs text-violet-300 hover:text-violet-200"
+                        className="group block"
                       >
-                        {item.id}
+                        <span
+                          className="block truncate text-sm font-medium text-tx-1 group-hover:text-violet-200"
+                          title={item.target_name}
+                        >
+                          {item.target_name}
+                        </span>
+                        <span className="mt-0.5 block whitespace-nowrap font-mono text-[11px] text-tx-3">
+                          {item.id}
+                        </span>
                       </Link>
                     </td>
-                    <td className="px-5 py-3 text-xs text-tx-2">{item.target_name}</td>
-                    <td className="px-5 py-3 font-mono text-xs text-tx-3">{item.profile}</td>
-                    <td className="px-5 py-3 font-mono text-xs text-tx-2">
-                      {item.summary?.checks_executed ?? "—"}
-                    </td>
-                    <td className="px-5 py-3 font-mono text-xs text-tx-2">
+                    <td className="px-5 py-3 text-xs text-tx-2">{item.profile}</td>
+                    <td
+                      className={`px-5 py-3 text-right text-sm font-semibold tabular-nums ${
+                        (item.summary?.findings_total ?? 0) > 0
+                          ? "text-amber-300"
+                          : "text-tx-2"
+                      }`}
+                    >
                       {item.summary?.findings_total ?? "—"}
                     </td>
-                    <td className="px-5 py-3 text-xs text-tx-3">
+                    <td className="px-5 py-3 text-right text-sm tabular-nums text-tx-2">
+                      {item.summary?.checks_executed ?? "—"}
+                    </td>
+                    <td className="whitespace-nowrap px-5 py-3 text-xs text-tx-2">
                       {formatDateTime(item.created_at)}
                     </td>
                     <td className="px-5 py-3">
@@ -230,6 +270,7 @@ export function Assessments() {
                     <td className="px-5 py-3 text-right">
                       <button
                         type="button"
+                        hidden={!canRun}
                         aria-label={`Delete ${item.id}`}
                         title="Delete this assessment"
                         disabled={deleting}

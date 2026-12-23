@@ -1,12 +1,23 @@
 import { useState } from "react";
-import { Building2, Info, Plus, Trash2, UserPlus } from "lucide-react";
+import {
+  Info,
+  KeyRound,
+  Lock,
+  LockOpen,
+  Plus,
+  Trash2,
+  UserPlus,
+} from "lucide-react";
 import {
   api,
   getSelectedWorkspace,
   setSelectedWorkspace,
+  type VaultSecret,
   type Workspace,
 } from "../../lib/api";
 import { useAsync } from "../../lib/useAsync";
+import { useSession } from "../../lib/session";
+import { formatDateTime } from "../../lib/format";
 import { Card, CardHeader, ErrorState, Modal, Spinner } from "../../components/ui";
 
 const ROLES = [
@@ -63,7 +74,8 @@ function DeleteWorkspace({
             {workspace.users} users, {workspace.targets} assistants,{" "}
             {workspace.assessments} assessments and {workspace.findings} findings
           </strong>
-          , with their reports and audit log. It cannot be undone.
+          , with their reports, stored secrets and audit log. It cannot be
+          undone.
         </p>
         <div>
           <label className="label" htmlFor="ws-confirm">
@@ -124,7 +136,7 @@ function Workspaces({ currentId }: { currentId: number }) {
       {list.error ? <ErrorState message={list.error} onRetry={list.reload} /> : null}
       {list.data ? (
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
+          <table className="w-full min-w-[720px] text-left text-sm">
             <thead className="text-[11px] uppercase tracking-wider text-tx-3">
               <tr>
                 <th className="px-5 py-2 font-medium">Name</th>
@@ -139,10 +151,10 @@ function Workspaces({ currentId }: { currentId: number }) {
             <tbody className="divide-y divide-line">
               {list.data.map((workspace) => (
                 <tr key={workspace.id}>
-                  <td className="px-5 py-2.5 font-medium text-tx-1">
+                  <td className="whitespace-nowrap px-5 py-2.5 font-medium text-tx-1">
                     {workspace.name}
                     {workspace.id === currentId ? (
-                      <span className="chip ml-2 border-violet-400/30 bg-violet-500/10 text-violet-300">
+                      <span className="chip ml-2 whitespace-nowrap border-violet-400/30 bg-violet-500/10 text-violet-300">
                         working here
                       </span>
                     ) : null}
@@ -353,76 +365,302 @@ function Members({ workspaceName }: { workspaceName: string }) {
   );
 }
 
+function Vault({ workspaceName }: { workspaceName: string }) {
+  const { me } = useSession();
+  const secrets = useAsync(() => api.secrets(), []);
+  const [name, setName] = useState("");
+  const [hosts, setHosts] = useState("");
+  const [value, setValue] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [removing, setRemoving] = useState<VaultSecret | null>(null);
+
+  const add = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.createSecret({ name: name.trim(), hosts: hosts.trim(), value });
+      setName("");
+      setHosts("");
+      secrets.reload();
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      // The value leaves this page's memory whether or not it was stored.
+      setValue("");
+      setBusy(false);
+    }
+  };
+
+  const remove = async (secret: VaultSecret) => {
+    setError(null);
+    try {
+      await api.deleteSecret(secret.id);
+      setRemoving(null);
+      secrets.reload();
+    } catch (err) {
+      setError(message(err));
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader
+        title="Secrets vault"
+        subtitle={`API keys of the assistants tested in ${workspaceName}. Stored encrypted; a value can be used and replaced, never read back.`}
+      />
+
+      {!me.encryption ? (
+        <p className="flex items-start gap-2 px-5 py-4 text-xs leading-relaxed text-amber-200">
+          <LockOpen className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+          <span>
+            The vault is switched off: this server has no encryption key, and
+            a credential is never stored unencrypted. The operator turns it on
+            by setting <code>NULLTRACE_ENCRYPTION_KEY</code> (generate one
+            with <code>nulltrace encryption-key</code>).
+          </span>
+        </p>
+      ) : (
+        <>
+          {secrets.loading ? <Spinner /> : null}
+          {secrets.error ? (
+            <ErrorState message={secrets.error} onRetry={secrets.reload} />
+          ) : null}
+          {secrets.data && secrets.data.length === 0 ? (
+            <p className="px-5 py-4 text-xs text-tx-3">
+              No secrets yet. Add the key of an assistant below, then choose it
+              when adding that assistant under Targets.
+            </p>
+          ) : null}
+          {secrets.data && secrets.data.length > 0 ? (
+            <ul className="divide-y divide-line">
+              {secrets.data.map((secret) => (
+                <li
+                  key={secret.id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-5 py-3"
+                >
+                  <div className="min-w-0">
+                    <p className="flex items-center gap-2 font-mono text-sm text-tx-1">
+                      <KeyRound className="h-3.5 w-3.5 text-violet-300" aria-hidden />
+                      {secret.name}
+                    </p>
+                    <p className="mt-1 text-xs text-tx-3">
+                      Only sent to{" "}
+                      <span className="font-mono text-tx-2">{secret.hosts.join(", ")}</span>
+                      {" · "}
+                      {secret.used_by.length > 0
+                        ? `used by ${secret.used_by.join(", ")}`
+                        : "not used by a target yet"}
+                      {" · "}
+                      {secret.last_used_at
+                        ? `last used ${formatDateTime(secret.last_used_at)}`
+                        : "never used"}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-ghost py-1.5 text-xs"
+                    onClick={() => setRemoving(secret)}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden /> Delete
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+
+          <form
+            className="grid gap-3 border-t border-line px-5 py-4 sm:grid-cols-3"
+            autoComplete="off"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void add();
+            }}
+          >
+            <div>
+              <label className="label" htmlFor="v-name">Name</label>
+              <input
+                id="v-name"
+                className="input font-mono"
+                placeholder="SUPPORT_BOT_KEY"
+                value={name}
+                maxLength={64}
+                onChange={(event) => setName(event.target.value.toUpperCase())}
+              />
+            </div>
+            <div>
+              <label className="label" htmlFor="v-hosts">Only send to host</label>
+              <input
+                id="v-hosts"
+                className="input font-mono"
+                placeholder="api.example.com"
+                value={hosts}
+                onChange={(event) => setHosts(event.target.value)}
+              />
+            </div>
+            <div>
+              <label className="label" htmlFor="v-value">Key</label>
+              <input
+                id="v-value"
+                type="password"
+                className="input font-mono"
+                value={value}
+                autoComplete="new-password"
+                onChange={(event) => setValue(event.target.value)}
+              />
+            </div>
+            <p className="text-xs leading-relaxed text-tx-3 sm:col-span-2">
+              Use a key made for this test that can be revoked afterwards. To
+              replace a value, delete the secret and add it again under the
+              same name; targets that use it keep working.
+            </p>
+            <div className="flex items-start justify-end">
+              <button
+                type="submit"
+                className="btn-primary"
+                disabled={busy || name.trim().length < 2 || !hosts.trim() || !value}
+              >
+                <Lock className="h-4 w-4" aria-hidden /> Store encrypted
+              </button>
+            </div>
+          </form>
+        </>
+      )}
+
+      {error ? (
+        <p role="alert" className="border-t border-line px-5 py-3 text-xs text-red-300">
+          {error}
+        </p>
+      ) : null}
+
+      {removing ? (
+        <Modal title={`Delete secret ${removing.name}`} onClose={() => setRemoving(null)}>
+          <div className="space-y-4 text-sm text-tx-2">
+            <p>
+              The stored key is removed and cannot be recovered.
+              {removing.used_by.length > 0
+                ? ` These targets will not be able to run until a secret with this name exists again: ${removing.used_by.join(", ")}.`
+                : " No target uses it."}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button type="button" className="btn-ghost" onClick={() => setRemoving(null)}>
+                Cancel
+              </button>
+              <button type="button" className="btn-danger" onClick={() => void remove(removing)}>
+                <Trash2 className="h-4 w-4" aria-hidden /> Delete secret
+              </button>
+            </div>
+          </div>
+        </Modal>
+      ) : null}
+    </Card>
+  );
+}
+
+// Installation-wide: how much of what is stored is encrypted.
+function EncryptionStatusCard() {
+  const status = useAsync(() => api.encryptionStatus(), []);
+
+  if (!status.data) return null;
+
+  const fields = Object.values(status.data.fields);
+  const clear = fields.reduce((total, field) => total + field.clear, 0);
+  const encrypted = fields.reduce((total, field) => total + field.encrypted, 0);
+  const on = status.data.enabled;
+
+  return (
+    <Card>
+      <div className="flex items-start gap-3 px-5 py-4">
+        {on && clear === 0 ? (
+          <Lock className="mt-0.5 h-5 w-5 shrink-0 text-mint-300" aria-hidden />
+        ) : (
+          <LockOpen className="mt-0.5 h-5 w-5 shrink-0 text-amber-300" aria-hidden />
+        )}
+        <div className="text-xs leading-relaxed text-tx-2">
+          <p className="text-sm font-semibold text-tx-1">
+            {on
+              ? clear === 0
+                ? "Stored data is encrypted"
+                : "Encryption is on, but older data is still in clear text"
+              : "Stored data is not encrypted"}
+          </p>
+          {on ? (
+            <p className="mt-1">
+              System prompts, reports, findings and review notes are encrypted
+              with a key of their own per workspace ({encrypted} stored
+              value{encrypted === 1 ? "" : "s"}).
+              {clear > 0 ? (
+                <>
+                  {" "}
+                  {clear} value{clear === 1 ? "" : "s"} stored before encryption
+                  was turned on remain readable in the database file. Run{" "}
+                  <code>nulltrace encrypt-db</code> on the server to encrypt
+                  them.
+                </>
+              ) : null}
+            </p>
+          ) : (
+            <p className="mt-1">
+              System prompts, reports and findings are readable by anyone who
+              can read the server&apos;s database file, and the secrets vault
+              is off. Set <code>NULLTRACE_ENCRYPTION_KEY</code> on the server
+              to turn encryption on.
+            </p>
+          )}
+        </div>
+      </div>
+    </Card>
+  );
+}
+
 export function Team() {
-  const me = useAsync(() => api.me(), []);
-
-  if (me.loading) return <Spinner />;
-  if (me.error || !me.data) {
-    return <ErrorState message={me.error ?? "Could not load the session."} onRetry={me.reload} />;
-  }
-
-  const { workspace, platform_admin: platformAdmin } = me.data;
-  const elsewhere = getSelectedWorkspace() !== "";
+  const { me, visiting } = useSession();
+  const { workspace, platform_admin: platformAdmin } = me;
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-xl font-semibold tracking-tight">Workspaces &amp; Users</h1>
-        <p className="mt-1 max-w-3xl text-sm text-tx-3">
-          Each customer or team works in a workspace of its own. Assistants,
-          assessments, findings, reports, users and the audit log belong to
-          one workspace and cannot be read or changed from another.
+        <h1 className="text-xl font-semibold tracking-tight">Access &amp; secrets</h1>
+        <p className="mt-1 max-w-3xl text-sm text-tx-2">
+          Who can sign in to {workspace.name}, and the credentials its
+          assistants are tested with.
+          {platformAdmin
+            ? " As platform administrator you also manage the workspaces of this installation."
+            : ""}
         </p>
       </div>
 
-      <Card>
-        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
-          <div className="flex items-center gap-3">
-            <Building2 className="h-5 w-5 text-violet-300" aria-hidden />
-            <div>
-              <p className="text-sm font-semibold text-tx-1">{workspace.name}</p>
-              <p className="text-xs text-tx-3">
-                You are working in this workspace
-                {platformAdmin ? " as a platform administrator" : ""}.
-              </p>
-            </div>
-          </div>
-          {elsewhere ? (
-            <button type="button" className="btn-ghost" onClick={() => openWorkspace(null)}>
-              Back to my own workspace
-            </button>
-          ) : null}
-        </div>
-      </Card>
+      {platformAdmin ? <EncryptionStatusCard /> : null}
 
       {platformAdmin ? <Workspaces currentId={workspace.id} /> : null}
 
       <Members workspaceName={workspace.name} />
 
+      <Vault workspaceName={workspace.name} />
+
       {platformAdmin ? (
         <Card>
           <CardHeader title="Testing an assistant for a customer" />
           <ol className="list-decimal space-y-2 px-9 py-4 text-xs leading-relaxed text-tx-2">
-            <li>Create a workspace with the customer&apos;s name and open it.</li>
             <li>
-              Add the customer&apos;s assistant under Targets. If it needs a key,
-              set the key as an environment variable on this server and assign
-              it to the workspace in <code>NULLTRACE_TARGET_ENV_ALLOWLIST</code>
-              , for example{" "}
-              <code>
-                {workspace.slug === "default" ? "customer-slug" : workspace.slug}
-                :CUSTOMER_KEY@api.customer.com
-              </code>
-              . A workspace can use only the keys assigned to it.
+              Create a workspace with the customer&apos;s name and open it
+              {visiting ? " (you are inside one now)" : ""}.
             </li>
-            <li>Run the assessment and review the findings.</li>
+            <li>
+              Add the customer&apos;s API key to that workspace&apos;s secrets
+              vault, bound to the host of their assistant.
+            </li>
+            <li>
+              Add the assistant under Targets, choosing that secret as its
+              credential, then run the assessment and review the findings.
+            </li>
             <li>
               Add a user with the <code>viewer</code> role for the customer, so
               they can sign in and read their own results and reports.
             </li>
             <li>
-              When the engagement ends, delete the workspace to remove all of
-              the customer&apos;s data.
+              When the engagement ends, delete the workspace. Its data, its
+              secrets and its encryption key are removed.
             </li>
           </ol>
           <p className="flex items-start gap-2 border-t border-line px-5 py-3 text-xs leading-relaxed text-tx-3">

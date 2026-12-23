@@ -72,11 +72,12 @@ an authenticating reverse proxy).
 | `NULLTRACE_API_TOKEN` | Optional shared-secret guard for the open setup window (`X-API-Token`) | unset |
 | `NULLTRACE_ALLOW_PRIVATE_TARGETS` | `1` lets dashboard users register assistants on private-network addresses (each target must also opt in). Leave unset on hosted deployments | unset |
 | `NULLTRACE_TARGET_ENV_ALLOWLIST` | Comma-separated environment variables a target may use as its credential, each optionally bound to the hosts it may be sent to: `OPENAI_API_KEY@api.openai.com,STAGING_KEY@*.staging.example.com`. A bare name may be sent to any registered endpoint. Set this on any shared deployment | unset (any non-`NULLTRACE_*` name) |
+| `NULLTRACE_ENCRYPTION_KEY` | Turns on encryption of stored prompts, reports and findings and the secrets vault. Generate with `nulltrace encryption-key`; set it as a secret of the hosting platform, never in the repository or beside the database. A lost key cannot be recovered. See [ENCRYPTION.md](ENCRYPTION.md) | unset (stored in clear, vault off) |
 | `OPENAI_API_KEY` (or your target's env var) | Read by the backend at assessment time for API targets; never stored | unset |
 
-Copy `.env.example` → `.env` (never commit `.env`). Target API keys live
-only in the backend process environment and are referenced by env-var
-name per target.
+Copy `.env.example` → `.env` (never commit `.env`). A target's API key
+is either a variable in the backend process environment, referenced by
+name, or a secret in its workspace's encrypted vault.
 
 ## 5. Production considerations (required before non-local use)
 
@@ -101,6 +102,11 @@ cp data/backup-YYYY-MM-DD.db data/nulltrace.db
 
 Reports written to `reports/` are plain JSON/Markdown artifacts and can
 be archived directly.
+
+With encryption on, a backup is only readable together with the
+encryption key it was made under. Store the key somewhere other than the
+backups, and keep the old key for as long as you keep backups made before
+a key change.
 
 ## 7. CI/CD
 

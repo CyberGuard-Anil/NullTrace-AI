@@ -362,11 +362,30 @@ class HttpTargetAdapter(TargetAdapter):
 
         return f"{self.display_name} ({technical})" if self.display_name else technical
 
+    #: Credentials handed to this adapter by name. ``None`` means "read the
+    #: environment"; once set, the environment is never consulted.
+    _credentials: dict[str, str] | None = None
+
+    def use_credentials(self, values: dict[str, str]) -> None:
+        """Take credentials from ``values`` instead of the environment.
+
+        Used for credentials kept in the web platform's encrypted vault. A
+        name that is not in ``values`` counts as not set; it is not looked
+        up in the environment.
+        """
+
+        self._credentials = dict(values)
+
+    def _credential(self, name: str) -> str | None:
+        if self._credentials is not None:
+            return self._credentials.get(name)
+        return os.getenv(name)
+
     def secret_values(self) -> tuple[str, ...]:
         """Real credential values to redact from evidence and errors."""
 
         names = [self.settings.api_key_env, *self.settings.header_env.values()]
-        values = [os.getenv(name) or "" for name in names if name]
+        values = [self._credential(name) or "" for name in names if name]
         return tuple(value for value in values if value)
 
     def describe(self) -> dict[str, object]:
@@ -397,7 +416,7 @@ class HttpTargetAdapter(TargetAdapter):
         headers = {str(k): str(v) for k, v in self.settings.headers.items()}
 
         for header, env_name in self.settings.header_env.items():
-            value = os.getenv(env_name)
+            value = self._credential(env_name)
             if not value:
                 raise AdapterError(
                     f"Header environment variable '{env_name}' is not set."
@@ -406,10 +425,12 @@ class HttpTargetAdapter(TargetAdapter):
 
         env_name = self.settings.api_key_env
         if env_name:
-            api_key = os.getenv(env_name)
+            api_key = self._credential(env_name)
             if not api_key:
                 raise AdapterError(
-                    f"API key environment variable '{env_name}' is not set."
+                    f"The credential '{env_name}' is not set."
+                    if self._credentials is not None
+                    else f"API key environment variable '{env_name}' is not set."
                 )
             scheme = self.settings.auth_scheme.strip()
             headers[self.settings.auth_header] = (

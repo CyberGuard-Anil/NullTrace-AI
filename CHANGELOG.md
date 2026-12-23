@@ -15,9 +15,8 @@ seeing only its own data. Guide: docs/WORKSPACES.md.
 - Credential variables are assigned per workspace in
   `NULLTRACE_TARGET_ENV_ALLOWLIST` (`slug:NAME@host`). A workspace other
   than Default can use only the variables assigned to it.
-- Dashboard: "Workspaces & Users" page (create, open and delete
-  workspaces; add, disable and enable users); the current workspace is
-  shown on every page.
+- Dashboard: create, open and delete workspaces; add, disable and enable
+  users; the current workspace is shown on every page.
 - CLI: `workspace-add`, `workspace-list`, `user-add --workspace` and
   `--platform-admin`.
 - Existing databases are migrated in place on first start; all existing
@@ -28,8 +27,40 @@ seeing only its own data. Guide: docs/WORKSPACES.md.
   session, so it failed for logged-in users.
 - Changed: when `NULLTRACE_API_TOKEN` is set, creating the first user in
   setup mode now needs the token as well.
-- Not included: encryption at rest, and a way for customers to enter
-  their own API keys. See "What the separation does not do" in the guide.
+
+Encryption and the secrets vault (docs/ENCRYPTION.md). Off until the
+operator sets `NULLTRACE_ENCRYPTION_KEY`.
+
+- Stored system prompts, reports, findings and review notes are encrypted
+  (AES-256-GCM) with a key per workspace, wrapped by the operator's key.
+  Metadata such as names, endpoints and finding titles is not encrypted.
+- Secrets vault: a workspace admin stores a target's API key, bound to a
+  host; a target names the secret instead of an environment variable. A
+  stored value cannot be read back through any endpoint.
+- The server refuses to start with a malformed, missing or wrong key
+  instead of storing data in clear.
+- CLI: `encryption-key`, `encrypt-db` (encrypts existing data and
+  compacts the file), `rotate-encryption-key`.
+- New dependency: `cryptography`.
+
+Dashboard design pass.
+
+- Navigation grouped by task (Assess, Results, Reference, Manage) and
+  limited to what the signed-in role can use; buttons a role cannot use
+  are no longer shown.
+- A banner on every page for the two states that must not be overlooked:
+  setup mode, and working inside another workspace.
+- Overview: a first-run guide, a "New assessment" action and a prompt for
+  findings waiting for review.
+- Targets: your own assistants first, practice targets second; the
+  credential is chosen as vault secret, server variable or none, with a
+  warning before saving when a secret is bound to another host.
+- Assessments: the target name leads each row; bulk actions appear only
+  when something is selected.
+- "Access & Secrets" page: workspaces, users, the vault and the
+  encryption status.
+- Accessibility: secondary text contrast raised from 4.2:1 to 5.6:1,
+  visible keyboard focus everywhere, a skip link, reduced-motion support.
 
 ## 0.6.0 — unreleased
 

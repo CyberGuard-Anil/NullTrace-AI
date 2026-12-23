@@ -32,7 +32,10 @@ export function Findings() {
   const [search, setSearch] = useState("");
   const [severity, setSeverity] = useState("");
   const [confidence, setConfidence] = useState("");
-  const [validation, setValidation] = useState("");
+  // The Overview links here with the review filter already applied.
+  const [validation, setValidation] = useState(
+    () => new URLSearchParams(window.location.search).get("validation_status") ?? "",
+  );
   const [category, setCategory] = useState("");
 
   const findings = useAsync(

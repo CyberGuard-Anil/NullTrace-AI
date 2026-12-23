@@ -83,6 +83,15 @@ class WorkspaceCreate(BaseModel):
     name: str = Field(min_length=2, max_length=80)
 
 
+class SecretCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=64)
+    hosts: str = Field(min_length=1, max_length=600)
+    # Deliberately unconstrained here: a validation error would echo the
+    # submitted value back in the response. The service checks it and its
+    # messages never repeat it.
+    value: str
+
+
 Marker = Annotated[str, Field(min_length=6, max_length=200)]
 MarkerList = Annotated[list[Marker], Field(max_length=50)]
 
@@ -95,6 +104,7 @@ class TargetCreate(BaseModel):
     model: str = Field(default="", max_length=200)
     # The NAME of an environment variable on the server; never a key.
     api_key_env: str | None = Field(default=None, max_length=120)
+    api_key_secret: str = Field(default="", max_length=64)
     timeout: float = Field(default=30.0, gt=0, le=300)
     max_requests: int = Field(default=10, ge=1, le=500)
     allow_network: bool = False
@@ -390,7 +400,57 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "authenticated": principal.authenticated,
             "platform_admin": principal.platform_admin,
             "workspace": workspace_view(principal.workspace_id),
+            "encryption": service.db.encryption_enabled,
         }
+
+    # ------------------------------------------------------------------
+    # Secrets vault (workspace admin) and encryption status
+    # ------------------------------------------------------------------
+
+    @app.get("/api/secrets")
+    def list_secrets(principal: PAdmin) -> list[dict[str, Any]]:
+        """Names, hosts and use. No endpoint returns a secret's value."""
+
+        return service.list_secrets(principal.workspace_id)
+
+    @app.post("/api/secrets", status_code=201)
+    def create_secret(payload: SecretCreate, principal: PAdmin) -> dict[str, Any]:
+        try:
+            secret_id = service.create_secret(
+                principal.workspace_id,
+                payload.name,
+                payload.value,
+                payload.hosts,
+                principal.name,
+            )
+        except ServiceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        service.audit(
+            principal.workspace_id,
+            principal.name,
+            "secret.create",
+            f"name={payload.name.strip()}",
+        )
+        return {"id": secret_id, "name": payload.name.strip()}
+
+    @app.delete("/api/secrets/{secret_id}", status_code=204)
+    def delete_secret(secret_id: int, principal: PAdmin) -> Response:
+        try:
+            name = service.delete_secret(principal.workspace_id, secret_id)
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        service.audit(
+            principal.workspace_id, principal.name, "secret.delete", f"name={name}"
+        )
+        return Response(status_code=204)
+
+    @app.get("/api/encryption")
+    def encryption_status(principal: PPlatform) -> dict[str, Any]:
+        """Installation-wide: how much stored data is encrypted."""
+
+        return service.encryption_status()
 
     # ------------------------------------------------------------------
     # User management (admin)
@@ -547,7 +607,9 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         target_type = payload.type.strip().lower()
         api_key_env = payload.api_key_env
 
-        if api_key_env is None:
+        if payload.api_key_secret.strip():
+            api_key_env = api_key_env or ""
+        elif api_key_env is None:
             # Keep the historical default for OpenAI-compatible targets;
             # local and custom endpoints default to "no credential".
             api_key_env = {
@@ -583,6 +645,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                 conversation=payload.conversation,
                 session_header=payload.session_header,
                 allow_private_network=payload.allow_private_network,
+                api_key_secret=payload.api_key_secret,
             )
         except ServiceError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -590,6 +653,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         service.audit(
             principal.workspace_id, principal.name, "target.create",
             f"name={payload.name} type={target_type} "
+            f"credential={'vault' if payload.api_key_secret.strip() else 'env'} "
             f"network_authorized={payload.allow_network} "
             f"private_network={payload.allow_private_network} "
             f"instrumented={payload.instrument}",

@@ -20,6 +20,31 @@ body {
   @apply bg-ink-950 text-tx-1 font-sans antialiased;
 }
 
+/* One visible keyboard focus everywhere, including links and rows that
+   carry no button class. */
+:focus-visible {
+  outline: 2px solid #9f7bff;
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: #7c5dfa;
+  width: 1rem;
+  height: 1rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 ::selection {
   background: rgba(124, 93, 250, 0.35);
 }
@@ -68,7 +93,9 @@ body {
 
   .input {
     @apply w-full rounded-lg border border-line bg-ink-900 px-3 py-2 text-sm
-      text-tx-1 placeholder-tx-3 focus:border-violet-500/60 focus:outline-none;
+      text-tx-1 placeholder-tx-3 focus:border-violet-400 focus:outline-none
+      focus:ring-2 focus:ring-violet-500/30 disabled:cursor-not-allowed
+      disabled:opacity-60;
   }
 
   .label {

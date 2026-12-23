@@ -99,6 +99,24 @@ export interface Me {
   authenticated: boolean;
   platform_admin: boolean;
   workspace: WorkspaceRef;
+  /** Whether this server encrypts stored prompts, reports and findings. */
+  encryption: boolean;
+}
+
+/** A credential in the workspace's vault. Its value is never sent back. */
+export interface VaultSecret {
+  id: number;
+  name: string;
+  hosts: string[];
+  created_at: string;
+  created_by: string;
+  last_used_at: string | null;
+  used_by: string[];
+}
+
+export interface EncryptionStatus {
+  enabled: boolean;
+  fields: Record<string, { encrypted: number; clear: number }>;
 }
 
 export interface PlatformUser {
@@ -195,6 +213,16 @@ export const api = {
       `/api/workspaces/${id}?confirm=${encodeURIComponent(confirmName)}`,
       { method: "DELETE" },
     ),
+
+  secrets: () => request<VaultSecret[]>("/api/secrets"),
+  createSecret: (payload: { name: string; hosts: string; value: string }) =>
+    request<{ id: number; name: string }>("/api/secrets", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteSecret: (id: number) =>
+    request<void>(`/api/secrets/${id}`, { method: "DELETE" }),
+  encryptionStatus: () => request<EncryptionStatus>("/api/encryption"),
 
   users: () => request<PlatformUser[]>("/api/users"),
   createUser: (payload: { username: string; password: string; role: string }) =>

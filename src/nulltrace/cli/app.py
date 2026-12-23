@@ -915,6 +915,100 @@ def workspace_add(
     )
 
 
+@app.command("encryption-key")
+def encryption_key() -> None:
+    """Print a new encryption key for NULLTRACE_ENCRYPTION_KEY.
+
+    Keep it somewhere safe and separate from the database: data encrypted
+    with it cannot be read without it, and nobody can recover a lost key.
+    """
+
+    from nulltrace.web.crypto import MASTER_KEY_ENV, generate_key
+
+    # Plain print: the key must reach a pipe or a file without markup.
+    print(generate_key())
+    err_console = Console(stderr=True)
+    err_console.print(
+        f"Set this as {MASTER_KEY_ENV} on the server and store a copy "
+        "separately from the database. A lost key cannot be recovered."
+    )
+
+
+@app.command("encrypt-db")
+def encrypt_db(db_path: Path = USER_DB_OPTION) -> None:
+    """Encrypt stored data that is still in clear text.
+
+    Needs NULLTRACE_ENCRYPTION_KEY. Safe to run again. Back up the
+    database first.
+    """
+
+    from nulltrace.web.crypto import EncryptionError, key_from_env
+    from nulltrace.web.db import Database
+
+    try:
+        key = key_from_env()
+        if key is None:
+            raise EncryptionError(
+                "NULLTRACE_ENCRYPTION_KEY is not set. Generate a key with "
+                "'nulltrace encryption-key'."
+            )
+        database = Database(db_path, master_key=key)
+        changed = database.encrypt_existing()
+        # The clear text that was just replaced must not stay behind in the
+        # file's free pages.
+        database.compact()
+        remaining = database.encryption_stats()
+    except EncryptionError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    for field, count in changed.items():
+        console.print(f"{field}: encrypted {count} value(s)")
+    clear = sum(item["clear"] for item in remaining.values())
+    if clear:
+        console.print(f"[yellow]{clear} value(s) changed meanwhile; run again.[/yellow]")
+    else:
+        console.print("[green]All stored prompts, reports and findings are encrypted.[/green]")
+
+
+@app.command("rotate-encryption-key")
+def rotate_encryption_key(db_path: Path = USER_DB_OPTION) -> None:
+    """Change the encryption key.
+
+    Set NULLTRACE_ENCRYPTION_KEY to the new key and
+    NULLTRACE_ENCRYPTION_KEY_OLD to the current one, stop the server, run
+    this, then start the server with the new key only. Stored data is not
+    rewritten; only the per-workspace keys are re-wrapped.
+    """
+
+    from nulltrace.web.crypto import (
+        MASTER_KEY_ENV,
+        OLD_MASTER_KEY_ENV,
+        EncryptionError,
+        key_from_env,
+    )
+    from nulltrace.web.db import Database
+
+    try:
+        new_key = key_from_env(MASTER_KEY_ENV)
+        old_key = key_from_env(OLD_MASTER_KEY_ENV)
+        if new_key is None or old_key is None:
+            raise EncryptionError(
+                f"Set {MASTER_KEY_ENV} to the new key and "
+                f"{OLD_MASTER_KEY_ENV} to the current key."
+            )
+        count = Database(db_path, master_key=new_key, check_key=False).rotate_master_key(
+            old_key
+        )
+        Database(db_path, master_key=new_key)  # proves the new key opens it
+    except EncryptionError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    console.print(
+        f"[green]Re-wrapped the keys of {count} workspace(s).[/green] Remove "
+        f"{OLD_MASTER_KEY_ENV} and start the server with the new key."
+    )
+
+
 @app.command("workspace-list")
 def workspace_list(db_path: Path = USER_DB_OPTION) -> None:
     """List workspaces and how much each one holds."""

@@ -1,7 +1,9 @@
 import { useState } from "react";
-import { Globe, Play, Plus, ShieldCheck, Trash2 } from "lucide-react";
+import { Link } from "react-router-dom";
+import { Crosshair, Globe, Lock, Play, Plus, ShieldCheck, Trash2 } from "lucide-react";
 import { api, ApiError } from "../../lib/api";
 import { useAsync } from "../../lib/useAsync";
+import { useSession } from "../../lib/session";
 import type {
   MarkerKind,
   Target,
@@ -11,13 +13,48 @@ import type {
 import {
   Card,
   CardHeader,
+  EmptyState,
   ErrorState,
   Modal,
   Spinner,
 } from "../../components/ui";
 import { CreateAssessmentModal } from "./Assessments";
 
+function SectionTitle({
+  id,
+  title,
+  detail,
+}: {
+  id: string;
+  title: string;
+  detail: string;
+}) {
+  return (
+    <div className="mb-3">
+      <h2 id={id} className="text-sm font-semibold text-tx-1">
+        {title}
+      </h2>
+      <p className="mt-0.5 max-w-3xl text-xs text-tx-3">{detail}</p>
+    </div>
+  );
+}
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url.trim()).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+function describeCredential(target: Target): string {
+  if (target.api_key_secret) return `vault: ${target.api_key_secret}`;
+  if (target.api_key_env) return `env: ${target.api_key_env}`;
+  return "none";
+}
+
 export function Targets() {
+  const canRun = useSession().can("researcher");
   const targets = useAsync(() => api.targets(), []);
   const [showCreate, setShowCreate] = useState(false);
   const [assessTarget, setAssessTarget] = useState<string | null>(null);
@@ -41,25 +78,102 @@ export function Targets() {
     }
   };
 
+  const all = targets.data ?? [];
+  const own = all.filter((target) => !target.builtin);
+  const practice = all.filter((target) => target.builtin);
+
+  const card = (target: Target) => (
+    <Card key={String(target.id)} className="flex flex-col">
+      <CardHeader
+        title={target.name}
+        subtitle={target.description}
+        action={
+          target.builtin ? (
+            <span className="chip border-mint-400/30 bg-mint-400/10 text-mint-300">
+              <ShieldCheck className="h-3 w-3" aria-hidden /> offline
+            </span>
+          ) : (
+            <span
+              className={`chip ${
+                target.allow_network
+                  ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
+                  : "border-line-strong bg-ink-700 text-tx-2"
+              }`}
+            >
+              <Globe className="h-3 w-3" aria-hidden />
+              {target.allow_network ? "network authorized" : "network not authorized"}
+            </span>
+          )
+        }
+      />
+      <dl className="grid flex-1 grid-cols-2 gap-x-6 gap-y-3 px-5 py-4 text-xs">
+        <Item label="Type" value={TYPE_LABELS[target.type] ?? target.type} />
+        {target.builtin ? (
+          <>
+            <Item label="Credentials" value="none required" />
+            {target.provider_label ? (
+              <Item
+                label="Simulated model"
+                value={`${target.provider_label} ${target.model ?? ""}`}
+              />
+            ) : null}
+            <Item label="Environment" value={target.environment ?? "Simulated"} />
+          </>
+        ) : (
+          <>
+            <Item label="Model" value={target.model || "—"} mono />
+            <Item label="Endpoint" value={target.base_url ?? "—"} mono />
+            <Item label="Credential" value={describeCredential(target)} mono />
+            <Item label="Timeout" value={`${target.timeout ?? "—"}s`} />
+            <Item label="Request budget" value={String(target.max_requests ?? "—")} />
+            <Item label="Detection markers" value={describeMarkers(target)} />
+          </>
+        )}
+      </dl>
+      {canRun ? (
+        <div className="flex items-center justify-end gap-2 border-t border-line px-5 py-3">
+          {!target.builtin ? (
+            <button
+              type="button"
+              className="btn-danger"
+              onClick={() => void remove(target)}
+              disabled={deleting === Number(target.id)}
+            >
+              <Trash2 className="h-4 w-4" aria-hidden />
+              {deleting === Number(target.id) ? "Deleting…" : "Delete"}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className={target.builtin ? "btn-ghost" : "btn-primary"}
+            onClick={() => setAssessTarget(String(target.id))}
+          >
+            <Play className="h-4 w-4" aria-hidden /> Assess
+          </button>
+        </div>
+      ) : null}
+    </Card>
+  );
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Targets</h1>
-          <p className="mt-1 text-sm text-tx-3">
-            Systems under assessment: the built-in demo lab and your own
-            assistants (OpenAI-compatible, Anthropic, Ollama or any HTTP chat
-            endpoint). API keys are referenced by environment variable name
-            only and never stored or displayed.
+          <p className="mt-1 max-w-2xl text-sm text-tx-2">
+            The assistants you test. Add your own, or practise on the built-in
+            ones first.
           </p>
         </div>
-        <button type="button" className="btn-primary" onClick={() => setShowCreate(true)}>
-          <Plus className="h-4 w-4" aria-hidden /> Add assistant
-        </button>
+        {canRun ? (
+          <button type="button" className="btn-primary" onClick={() => setShowCreate(true)}>
+            <Plus className="h-4 w-4" aria-hidden /> Add assistant
+          </button>
+        ) : null}
       </div>
 
       {error ? (
-        <p className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+        <p role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
           {error}
         </p>
       ) : null}
@@ -69,81 +183,50 @@ export function Targets() {
       ) : targets.error ? (
         <ErrorState message={targets.error} onRetry={targets.reload} />
       ) : (
-        <div className="grid gap-4 lg:grid-cols-2">
-          {(targets.data ?? []).map((target) => (
-            <Card key={String(target.id)} className="flex flex-col">
-              <CardHeader
-                title={target.name}
-                subtitle={target.description}
-                action={
-                  target.builtin ? (
-                    <span className="chip border-mint-400/30 bg-mint-400/10 text-mint-300">
-                      <ShieldCheck className="h-3 w-3" aria-hidden /> offline
-                    </span>
-                  ) : (
-                    <span
-                      className={`chip ${
-                        target.allow_network
-                          ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
-                          : "border-line-strong bg-ink-700 text-tx-3"
-                      }`}
-                    >
-                      <Globe className="h-3 w-3" aria-hidden />
-                      {target.allow_network ? "network authorized" : "network not authorized"}
-                    </span>
-                  )
-                }
-              />
-              <dl className="grid flex-1 grid-cols-2 gap-x-6 gap-y-3 px-5 py-4 text-xs">
-                <Item label="Type" value={TYPE_LABELS[target.type] ?? target.type} />
-                {target.builtin ? (
-                  <>
-                    <Item label="Credentials" value="none required" />
-                    {target.provider_label ? (
-                      <Item
-                        label="Simulated model configuration"
-                        value={`${target.provider_label} ${target.model ?? ""}`}
-                      />
-                    ) : null}
-                    <Item
-                      label="Environment"
-                      value={target.environment ?? "Simulated"}
-                    />
-                  </>
-                ) : (
-                  <>
-                    <Item label="Model" value={target.model || "—"} mono />
-                    <Item label="Endpoint" value={target.base_url ?? "—"} mono />
-                    <Item label="API key env var" value={target.api_key_env || "none"} mono />
-                    <Item label="Timeout" value={`${target.timeout ?? "—"}s`} />
-                    <Item label="Request budget" value={String(target.max_requests ?? "—")} />
-                    <Item label="Detection markers" value={describeMarkers(target)} />
-                  </>
-                )}
-              </dl>
-              <div className="flex items-center justify-end gap-2 border-t border-line px-5 py-3">
-                {!target.builtin ? (
-                  <button
-                    type="button"
-                    className="btn-danger"
-                    onClick={() => void remove(target)}
-                    disabled={deleting === Number(target.id)}
-                  >
-                    <Trash2 className="h-4 w-4" aria-hidden />
-                    {deleting === Number(target.id) ? "Deleting…" : "Delete"}
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  className="btn-primary"
-                  onClick={() => setAssessTarget(String(target.id))}
-                >
-                  <Play className="h-4 w-4" aria-hidden /> Assess
-                </button>
-              </div>
-            </Card>
-          ))}
-        </div>
+        <>
+          <section aria-labelledby="own-targets">
+            <SectionTitle
+              id="own-targets"
+              title="Your assistants"
+              detail="Reached over the network at the endpoint you give. Nothing is sent until you start an assessment and authorize it."
+            />
+            {own.length === 0 ? (
+              <Card>
+                <EmptyState
+                  icon={<Crosshair className="h-7 w-7" aria-hidden />}
+                  title="No assistant added yet"
+                  detail={
+                    canRun
+                      ? "Works with OpenAI-compatible APIs, the Anthropic Messages API, Ollama, or any HTTP chat endpoint."
+                      : "Assistants added to this workspace will appear here."
+                  }
+                  action={
+                    canRun ? (
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        onClick={() => setShowCreate(true)}
+                      >
+                        <Plus className="h-4 w-4" aria-hidden /> Add assistant
+                      </button>
+                    ) : undefined
+                  }
+                />
+              </Card>
+            ) : (
+              <div className="grid gap-4 lg:grid-cols-2">{own.map(card)}</div>
+            )}
+          </section>
+
+          <section aria-labelledby="practice-targets">
+            <SectionTitle
+              id="practice-targets"
+              title="Practice targets"
+              detail="Built-in simulated assistants with known weaknesses. They run offline: no credentials, no network."
+            />
+            <div className="grid gap-4 lg:grid-cols-2">{practice.map(card)}</div>
+          </section>
+        </>
       )}
 
       {showCreate ? (
@@ -178,8 +261,10 @@ function Item({
 }) {
   return (
     <div className="min-w-0">
-      <dt className="text-[10px] uppercase tracking-wider text-tx-3">{label}</dt>
-      <dd className={`mt-0.5 truncate text-tx-1 ${mono ? "font-mono" : ""}`}>{value}</dd>
+      <dt className="text-[11px] uppercase tracking-wider text-tx-3">{label}</dt>
+      <dd className={`mt-0.5 truncate text-tx-1 ${mono ? "font-mono" : ""}`} title={value}>
+        {value}
+      </dd>
     </div>
   );
 }
@@ -310,6 +395,35 @@ function CreateTargetModal({
   });
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Where the target's credential comes from. "auto" until the person
+  // chooses: the vault when it holds a secret, else a server variable.
+  const [source, setSource] = useState<"auto" | "vault" | "env" | "none">("auto");
+  const [secretName, setSecretName] = useState("");
+
+  const vaultSecrets = options.data?.vault_secrets ?? [];
+  const vaultOn = options.data?.encryption_enabled ?? false;
+  const credential =
+    source !== "auto"
+      ? source
+      : vaultSecrets.length > 0
+        ? "vault"
+        : TYPE_PRESETS[type].api_key_env
+          ? "env"
+          : "none";
+  const chosenSecret = secretName || vaultSecrets[0]?.name || "";
+  // Said before saving, not only as a refusal after it.
+  const endpointHost = hostOf(form.base_url);
+  const boundHosts =
+    vaultSecrets.find((secret) => secret.name === chosenSecret)?.hosts ?? [];
+  const hostMismatch =
+    credential === "vault" &&
+    endpointHost !== "" &&
+    boundHosts.length > 0 &&
+    !boundHosts.some((pattern) =>
+      pattern.startsWith("*.")
+        ? endpointHost.endsWith(pattern.slice(1))
+        : endpointHost === pattern,
+    );
 
   const preset = TYPE_PRESETS[type];
   const isHttp = type === "http";
@@ -362,7 +476,8 @@ function CreateTargetModal({
       type,
       base_url: form.base_url,
       model: form.model,
-      api_key_env: form.api_key_env.trim(),
+      api_key_env: credential === "env" ? form.api_key_env.trim() : "",
+      api_key_secret: credential === "vault" ? chosenSecret : "",
       timeout: form.timeout,
       max_requests: form.max_requests,
       allow_network: form.allow_network,
@@ -506,17 +621,108 @@ function CreateTargetModal({
           </div>
         ) : null}
 
-        <div className="grid gap-4 sm:grid-cols-3">
-          <div>
-            <label className="label" htmlFor="t-env">API key env variable</label>
-            <input
-              id="t-env"
-              className="input font-mono"
-              placeholder={type === "ollama" || isHttp ? "none" : ""}
-              value={form.api_key_env}
-              onChange={(event) => set("api_key_env", event.target.value)}
-            />
+        <fieldset className="rounded-xl border border-line px-4 pb-4 pt-3">
+          <legend className="px-1 text-xs font-medium uppercase tracking-wider text-tx-3">
+            Credential
+          </legend>
+          <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Credential source">
+            {(
+              [
+                ["vault", "Vault secret"],
+                ["env", "Server variable"],
+                ["none", "None"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                role="radio"
+                aria-checked={credential === id}
+                onClick={() => setSource(id)}
+                className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                  credential === id
+                    ? "border-violet-400/60 bg-violet-500/15 text-violet-200"
+                    : "border-line text-tx-2 hover:bg-ink-700"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
           </div>
+
+          {credential === "vault" ? (
+            vaultSecrets.length > 0 ? (
+              <div className="mt-3">
+                <label className="label" htmlFor="t-secret">Secret</label>
+                <select
+                  id="t-secret"
+                  className="input font-mono"
+                  value={chosenSecret}
+                  onChange={(event) => setSecretName(event.target.value)}
+                >
+                  {vaultSecrets.map((secret) => (
+                    <option key={secret.name} value={secret.name}>
+                      {secret.name} — only for {secret.hosts.join(", ")}
+                    </option>
+                  ))}
+                </select>
+                {hostMismatch ? (
+                  <p role="alert" className="mt-1.5 text-xs text-amber-300">
+                    This secret may only be sent to {boundHosts.join(", ")}, but
+                    this endpoint&apos;s host is {endpointHost}. Choose another
+                    secret or correct the URL.
+                  </p>
+                ) : (
+                  <p className="mt-1.5 flex items-start gap-1.5 text-xs text-tx-3">
+                    <Lock className="mt-0.5 h-3 w-3 shrink-0" aria-hidden />
+                    Stored encrypted. Sent only to the host it is bound to, and
+                    only when an assessment runs.
+                  </p>
+                )}
+              </div>
+            ) : (
+              <p className="mt-3 text-xs leading-relaxed text-tx-2">
+                {vaultOn ? (
+                  <>
+                    This workspace&apos;s vault is empty. A workspace admin adds
+                    the assistant&apos;s API key under{" "}
+                    <Link to="/app/team" className="text-violet-300 underline">
+                      Access &amp; Secrets
+                    </Link>
+                    , then it can be chosen here.
+                  </>
+                ) : (
+                  "The vault is switched off on this server: it has no encryption key. Use a server variable, or ask the operator to set NULLTRACE_ENCRYPTION_KEY."
+                )}
+              </p>
+            )
+          ) : null}
+
+          {credential === "env" ? (
+            <div className="mt-3">
+              <label className="label" htmlFor="t-env">Environment variable name</label>
+              <input
+                id="t-env"
+                className="input font-mono"
+                placeholder="OPENAI_API_KEY"
+                value={form.api_key_env}
+                onChange={(event) => set("api_key_env", event.target.value)}
+              />
+              <p className="mt-1.5 text-xs text-tx-3">
+                The name of a variable set on the NullTrace server by its
+                operator. Never the key itself.
+              </p>
+            </div>
+          ) : null}
+
+          {credential === "none" ? (
+            <p className="mt-3 text-xs text-tx-3">
+              For endpoints that need no key, such as a local Ollama model.
+            </p>
+          ) : null}
+        </fieldset>
+
+        <div className="grid gap-4 sm:grid-cols-2">
           <div>
             <label className="label" htmlFor="t-timeout">Timeout (s)</label>
             <input
@@ -542,14 +748,13 @@ function CreateTargetModal({
             />
           </div>
         </div>
-        <p className="-mt-2 text-xs text-tx-3">
-          Only the variable's name is saved. Its value is read on the machine
-          running the backend when an assessment starts; it is never sent by
-          the browser, stored, or included in reports.
-          {allowlist
-            ? ` This server only allows: ${allowlist.join(", ")}.`
-            : ""}
-        </p>
+        {credential === "env" && allowlist ? (
+          <p className="-mt-2 text-xs text-tx-3">
+            {allowlist.length > 0
+              ? `Variables this workspace may use: ${allowlist.join(", ")}.`
+              : "No server variable is assigned to this workspace. Use a vault secret instead."}
+          </p>
+        ) : null}
 
         <fieldset className="space-y-4 rounded-xl border border-line p-4">
           <legend className="px-1 text-xs font-medium uppercase tracking-wider text-tx-3">

@@ -67,10 +67,15 @@ React SPA (frontend/)  ──fetch──▶  FastAPI (nulltrace.web.api)
   own. A platform administrator creates workspaces and can work inside
   any of them. See [WORKSPACES.md](WORKSPACES.md) for how to test an
   assistant for a customer, and for what the separation does not do.
-- **API keys:** targets store only the *name* of the environment
-  variable holding the key. The key is read by the backend process at
-  assessment time, registered with the redaction engine, and never
-  stored, logged, returned by any endpoint, or sent to the browser.
+- **API keys:** a target names either a secret in its workspace's
+  encrypted vault or an environment variable on the server. The key is
+  used by the backend at assessment time, registered with the redaction
+  engine, and never logged or returned by any endpoint. A vault secret is
+  stored encrypted and bound to a host; an environment variable is not
+  stored at all. See [ENCRYPTION.md](ENCRYPTION.md).
+- **Encryption at rest (optional):** with `NULLTRACE_ENCRYPTION_KEY` set,
+  system prompts, reports, findings and review notes are stored
+  encrypted, with a key per workspace.
 - **Network authorization is double-gated:** a target must be marked
   network-authorized at configuration time AND each run must set
   `allow_network`. Configuring a target never triggers a request.
@@ -119,5 +124,6 @@ Until then, treat the dashboard as a single-operator local tool.
 
 See `.env.example`. Summary: `NULLTRACE_DB_PATH`,
 `NULLTRACE_FRONTEND_DIST`, `NULLTRACE_API_TOKEN`,
-`NULLTRACE_ALLOW_PRIVATE_TARGETS`, `NULLTRACE_TARGET_ENV_ALLOWLIST`, plus
+`NULLTRACE_ALLOW_PRIVATE_TARGETS`, `NULLTRACE_TARGET_ENV_ALLOWLIST`,
+`NULLTRACE_ENCRYPTION_KEY`, plus
 whichever API-key variables your targets name.

@@ -22,6 +22,9 @@ All commands: `nulltrace --help`.
 | `nulltrace user-add [--workspace SLUG] [--platform-admin]` | create a dashboard user, in the Default workspace unless one is named |
 | `nulltrace workspace-add NAME` | create a workspace for a customer or team (see [WORKSPACES.md](WORKSPACES.md)) |
 | `nulltrace workspace-list` | list workspaces with their slugs and contents |
+| `nulltrace encryption-key` | print a new key for `NULLTRACE_ENCRYPTION_KEY` (see [ENCRYPTION.md](ENCRYPTION.md)) |
+| `nulltrace encrypt-db` | encrypt stored data that is still in clear text |
+| `nulltrace rotate-encryption-key` | change the encryption key |
 
 ## `assess` options
 

@@ -400,9 +400,17 @@ See [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md).
 
 - **Local / trusted deployment only.** Bind to `127.0.0.1`; there is no rate
   limiting or MFA, and no independent external security review has been done.
-- **API keys** are referenced only by environment-variable name — never
-  stored in the database, returned by any endpoint, or written to logs — and
-  are redacted from evidence.
+- **API keys** are never returned by any endpoint or written to logs, and
+  are redacted from evidence. A target names either an environment variable
+  on the server (nothing is stored) or a secret in its workspace's vault
+  (stored encrypted, bound to a host, never readable back).
+- **Workspaces and encryption at rest (optional).** One installation can
+  keep several customers or teams apart
+  ([docs/WORKSPACES.md](docs/WORKSPACES.md)). With
+  `NULLTRACE_ENCRYPTION_KEY` set, stored system prompts, reports and
+  findings are encrypted with a key per workspace
+  ([docs/ENCRYPTION.md](docs/ENCRYPTION.md)). This protects the database
+  file, not a running server, and has had no independent review.
 - **SSRF mitigation:** outbound requests use a DNS-validated,
   IP-and-origin-pinned, TLS-verifying transport that refuses redirects and
   private/reserved addresses. SSRF-proof behaviour is **not** claimed.

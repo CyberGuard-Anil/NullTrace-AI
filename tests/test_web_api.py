@@ -286,7 +286,7 @@ def test_bootstrap_admin_does_not_overwrite_existing_users(
     first = TestClient(create_app(db_path=db))
     first.post(
         "/api/users",
-        json={"username": "owner", "password": "ownerpass1", "role": "admin"},
+        json={"username": "owner", "password": "tall-lantern-55", "role": "admin"},
     )
 
     # A later start with bootstrap env vars must NOT create or overwrite.
@@ -298,7 +298,7 @@ def test_bootstrap_admin_does_not_overwrite_existing_users(
     assert (
         second.post(
             "/api/auth/login",
-            json={"username": "owner", "password": "ownerpass1"},
+            json={"username": "owner", "password": "tall-lantern-55"},
         ).status_code
         == 200
     )

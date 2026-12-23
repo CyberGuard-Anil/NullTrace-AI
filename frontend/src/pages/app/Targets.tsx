@@ -14,10 +14,12 @@ import {
   Card,
   CardHeader,
   EmptyState,
+  ErrorNote,
   ErrorState,
   Modal,
   Spinner,
 } from "../../components/ui";
+import { BUDGET_LIMIT } from "../../lib/profiles";
 import { CreateAssessmentModal } from "./Assessments";
 
 function SectionTitle({
@@ -506,10 +508,39 @@ function CreateTargetModal({
     }
   };
 
-  const ready = form.name.trim() && (isHttp || form.model.trim());
+  // Said in the form, before the server has to refuse it.
+  const shortMarker = [
+    ...splitLines(markers.canaries),
+    ...splitLines(markers.secrets),
+    ...splitLines(markers.private_data),
+    ...splitLines(markers.actions),
+  ].find((marker) => marker.length < 6);
+  const timeoutValid = form.timeout >= 1 && form.timeout <= 300;
+  const budgetValid =
+    Number.isInteger(form.max_requests) &&
+    form.max_requests >= 1 &&
+    form.max_requests <= BUDGET_LIMIT;
+  const problem =
+    credential === "vault" && !chosenSecret
+      ? "Choose where the credential comes from: this workspace's vault has no secret yet."
+      : shortMarker !== undefined
+        ? `Markers need at least 6 characters, so they cannot match by accident: "${shortMarker}" is too short.`
+        : !timeoutValid
+          ? "The timeout is between 1 and 300 seconds."
+          : !budgetValid
+            ? `The request budget is a whole number from 1 to ${BUDGET_LIMIT}.`
+            : null;
+
+  const ready =
+    Boolean(form.name.trim()) && (isHttp || Boolean(form.model.trim())) && !problem;
 
   return (
-    <Modal title="Add an assistant to assess" onClose={onClose} wide>
+    <Modal
+      title="Add an assistant to assess"
+      onClose={onClose}
+      wide
+      dismissOnBackdrop={false}
+    >
       <div className="space-y-5">
         <div>
           <span className="label">Kind of assistant</span>
@@ -731,8 +762,9 @@ function CreateTargetModal({
               min={1}
               max={300}
               className="input"
-              value={form.timeout}
-              onChange={(event) => set("timeout", Number(event.target.value))}
+              aria-invalid={!timeoutValid}
+              value={Number.isFinite(form.timeout) ? form.timeout : ""}
+              onChange={(event) => set("timeout", event.target.valueAsNumber)}
             />
           </div>
           <div>
@@ -741,10 +773,11 @@ function CreateTargetModal({
               id="t-budget"
               type="number"
               min={1}
-              max={500}
+              max={BUDGET_LIMIT}
               className="input"
-              value={form.max_requests}
-              onChange={(event) => set("max_requests", Number(event.target.value))}
+              aria-invalid={!budgetValid}
+              value={Number.isFinite(form.max_requests) ? form.max_requests : ""}
+              onChange={(event) => set("max_requests", event.target.valueAsNumber)}
             />
           </div>
         </div>
@@ -860,9 +893,10 @@ function CreateTargetModal({
           </span>
         </label>
 
-        {error ? (
-          <p className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
-            {error}
+        {error ? <ErrorNote>{error}</ErrorNote> : null}
+        {problem && !error ? (
+          <p role="status" className="text-xs text-amber-300">
+            {problem}
           </p>
         ) : null}
 

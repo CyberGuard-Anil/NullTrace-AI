@@ -33,6 +33,12 @@ not be harmed by assessment).
 | API key theft via web layer | keys are never returned or logged and are registered with the redaction engine for the run; a key is either an environment variable (only its name is handled) or a vault secret (stored encrypted, bound to a host, write-only) |
 | One customer reading or changing another's data | every stored object carries a workspace; every query is filtered by the caller's workspace and other-workspace ids answer 404; only a platform administrator may name another workspace. Application-level separation in one database, **not independently reviewed** |
 | One customer using another's API key | credential variables are assigned per workspace (`slug:NAME@host`); a non-default workspace can name only variables assigned to it, checked at registration and at every run |
+| Password guessing | scrypt hashes; password rules; attempts limited per name-and-address, per name and per address (15 minutes), counted before they are checked; optional or required two-step sign-in. Counters are in memory, per process |
+| Locking a user out by guessing for them | a name-and-address pair that has signed in before is held only to its own limit. Not after a restart or from a new address |
+| A lost or stolen password | two-step sign-in (TOTP, recovery codes); a password change or reset ends the user's other sessions. A stolen *session token* works until expiry or sign-out |
+| One user or one slow assistant exhausting the service | request limits per session and address; 1 MiB body limit; running assessments capped per workspace and overall; request budget, whole-response deadline and run time limit; cancel. No defence against network-level floods |
+| Script injection or framing of the dashboard | React escaping; Content-Security-Policy (`script-src 'self'`, `connect-src 'self'`, `frame-ancestors 'none'`); the HTML report is self-contained and every reported value is escaped. `style-src` allows inline styles |
+| Installation-wide events leaking into a customer's audit log | separate installation log, platform administrators only |
 | Unauthorized network runs via API | double gate: target-level `allow_network` flag AND per-run consent, enforced server-side |
 | Path traversal in downloads / static files | reports generated from DB content only; SPA handler resolves paths and refuses anything outside the dist directory |
 | Malicious input to API | pydantic validation with bounds; same strict base-URL validation as the CLI; parameterized SQL throughout |

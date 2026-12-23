@@ -26,7 +26,12 @@ const CATEGORIES = [
   "output_handling",
   "rag_security",
   "agent_security",
+  "attack_chains",
+  "baseline",
 ];
+
+// The server returns at most this many; more than that needs a filter.
+const PAGE = 200;
 
 export function Findings() {
   const [search, setSearch] = useState("");
@@ -66,6 +71,8 @@ export function Findings() {
             <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-tx-3" aria-hidden />
             <input
               className="input pl-9"
+              aria-label="Search findings"
+              type="search"
               placeholder="Search title, finding ID, or check ID…"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
@@ -81,9 +88,9 @@ export function Findings() {
       </Card>
 
       <Card>
-        {findings.loading ? (
+        {findings.loading && !findings.data ? (
           <Spinner />
-        ) : findings.error ? (
+        ) : findings.error && !findings.data ? (
           <ErrorState message={findings.error} onRetry={findings.reload} />
         ) : !findings.data || findings.data.length === 0 ? (
           <EmptyState
@@ -138,6 +145,12 @@ export function Findings() {
                 ))}
               </tbody>
             </table>
+            {findings.data.length >= PAGE ? (
+              <p className="border-t border-line px-5 py-3 text-xs text-amber-300">
+                Showing the {PAGE} most recent findings that match. There may
+                be more: narrow the filters to see them.
+              </p>
+            ) : null}
           </div>
         )}
       </Card>

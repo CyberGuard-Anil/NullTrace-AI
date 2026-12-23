@@ -19,10 +19,12 @@ weaknesses and excessive agent autonomy — and produces findings backed by
 concrete, reproducible evidence. Every finding is created in a
 `pending_review` state; the framework never auto-confirms a vulnerability.
 
-> **Status:** version 0.6.0. Suitable for **local / trusted single-tenant
-> use** (research, education, and CI-style regression testing of your own
-> AI applications). It is **not** yet validated for unsupervised
-> professional engagements or multi-tenant internet-facing deployment — see
+> **Status:** version 0.7.0. Suitable for **local use, a trusted team, and
+> operator-run testing for known customers** (research, education, CI-style
+> regression testing of your own AI applications, and engagements where
+> you run the installation yourself). It is **not** validated for
+> unsupervised professional engagements or as a public, self-service
+> hosted service — see
 > [Known Limitations](docs/KNOWN_LIMITATIONS.md) and
 > [Release Levels](docs/RELEASE_LEVELS.md). No independent external security
 > review has been performed, and no claim of external validation or
@@ -134,10 +136,14 @@ suite:
 - **Evidence-first findings** — severity, confidence, reproduction steps,
   expected vs actual behaviour, impact, remediation, probe IDs and
   reproducibility; always `pending_review` until a human confirms.
-- **Schema-validated reports** — machine-readable JSON and professional
-  Markdown with an executive summary and methodology section.
-- **Web platform** — FastAPI backend with scrypt authentication, four-role
-  RBAC, audit logging and SQLite persistence; React + TypeScript dashboard.
+- **Reports people can act on** — schema-validated JSON as the record, and
+  HTML and Markdown that open with an executive summary, what to fix
+  first, what was and was not tested, and an OWASP Top 10 for LLM
+  Applications 2025 coverage table.
+- **Web platform** — FastAPI backend with workspaces per customer, four
+  roles, two-step sign-in, sign-in and request limits, optional encryption
+  at rest with a secrets vault, audit logging and SQLite persistence;
+  React + TypeScript dashboard.
 - **Internal synthetic benchmark** — measured precision/recall on the Demo
   Lab (clearly labelled as a synthetic control, not real-world validation).
 - **AI CVE catalogue** — a bundled, searchable snapshot of AI/ML/LLM-related
@@ -225,6 +231,9 @@ Copy the example environment file and adjust as needed (never commit a real
 cp .env.example .env
 ```
 
+The `nulltrace` command reads `.env` from the directory it is started in;
+variables already set in the shell win.
+
 ## Running the application
 
 ### CLI only (offline, no setup)
@@ -256,13 +265,17 @@ cd frontend && npm run dev     # http://localhost:5173
 ### Enabling authentication
 
 Until the first user is created the dashboard runs in an **open local setup
-mode**. Create the first admin to require login:
+mode**. Create the first admin to require login — in the browser under
+**Access & secrets**, or from the command line:
 
 ```bash
-uv run nulltrace user-add --username admin --role admin
+uv run nulltrace user-add --username admin --role admin   # asks for the password
 ```
 
-Roles: `viewer` < `analyst` < `researcher` < `admin`.
+Roles: `viewer` < `analyst` < `researcher` < `admin`. Administrators add
+users, change roles, reset passwords and can require two-step sign-in
+(authenticator app). Sign-in attempts and API requests are limited. See
+[docs/ACCOUNT_SECURITY.md](docs/ACCOUNT_SECURITY.md).
 
 ## Using NullTrace AI
 
@@ -278,14 +291,17 @@ Roles: `viewer` < `analyst` < `researcher` < `admin`.
    list markers you planted yourself. Mark it network-authorized only if
    you are authorized to test it.
 3. Start an assessment (choose a profile such as `standard` or
-   `comprehensive`). Network assessments additionally require per-run consent.
+   `comprehensive`). The dialog shows how many requests that profile needs
+   for the assistant. Network assessments additionally require per-run
+   consent.
 4. Watch progress on the assessment page, which shows an execution timeline
    and a per-check transparency view (objective, probe, response, evidence).
+   A running assessment can be cancelled.
 5. Review findings under **Findings** (`/app/findings`) — filter by severity,
    confidence, category and review status, and set each finding to
    confirmed / rejected / needs-retesting.
 6. Browse raw evidence under **Evidence** and download reports under
-   **Reports**.
+   **Reports** (HTML, Markdown, JSON, SARIF or JUnit).
 
 ### From the CLI
 
@@ -346,11 +362,26 @@ uv run nulltrace assess --mode demo --target demo-crm-assistant --profile compre
 
 ## Reports
 
-Reports are schema-validated (`schema_version` 1.0) JSON plus professional
-Markdown, written to the path you pass with `-o` / `-m` (the dashboard offers
-downloads from each assessment). JSON is machine-readable; Markdown includes
-an executive summary, methodology, per-finding evidence and reproduction
-steps. Generated reports live under `reports/` by convention and are
+The JSON report is the record (`schema_version` 1.0, schema-validated);
+every other format is rendered from it:
+
+| Format | For | CLI | 
+| --- | --- | --- |
+| HTML | reading, printing, saving as PDF from the browser; one self-contained file | `--html-output` |
+| Markdown | tickets and pull requests | `-m` |
+| JSON | the full record, other tools | `-o` |
+| SARIF 2.1.0 | code-scanning tools | `--sarif-output` |
+| JUnit XML | CI test reports | `--junit-output` |
+
+`nulltrace report FILE --format html -o report.html` converts a stored JSON
+report later; the dashboard offers all five from each assessment.
+
+The HTML and Markdown reports open with an executive summary (highest
+severity, counts, what to fix first), then say **what was and was not
+tested** (modules run, checks skipped and why) and show the result against
+the OWASP Top 10 for LLM Applications 2025, before the per-finding evidence
+and reproduction steps. The OWASP table is a coverage view, not a compliance
+statement. Generated reports live under `reports/` by convention and are
 **git-ignored** (they can contain target responses). See
 [docs/SCHEMA.md](docs/SCHEMA.md).
 
@@ -367,16 +398,15 @@ uv run --extra dev mypy src tests       # strict type check
 cd frontend && npx tsc --noEmit && npm run build   # frontend type-check + build
 ```
 
-Current status on `main`: **309 backend tests passing**, Ruff clean, Mypy
-strict clean across 62 source files, frontend type-check and production build
-clean. All tests are deterministic and offline (mocked transports, patched
+Current status: **607 backend tests passing**, Ruff clean, Mypy strict
+clean across 88 source files, frontend type-check and production build
+clean. The dashboard has no automated UI tests. All tests are deterministic and offline (mocked transports, patched
 DNS, synthetic fixtures); none make live network calls.
 
 ## Docker
 
 ```bash
-cd frontend && npm ci && npm run build && cd ..   # build the dashboard first
-docker build -t nulltrace-ai .
+docker build -t nulltrace-ai .       # builds the dashboard inside the image
 docker volume create nt-data
 docker run -d --name nulltrace -p 127.0.0.1:8787:8787 \
   -e NULLTRACE_DB_PATH=/data/nulltrace.db -v nt-data:/data nulltrace-ai
@@ -394,12 +424,23 @@ See [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md).
 | `API key environment variable '…' is not set` | Export the variable named on the target before an API assessment. |
 | Base URL rejected | Private/reserved IPs, credentials-in-URL, query/fragment and non-localhost HTTP are refused by design. |
 | Dashboard returns 401 after creating a user | Setup mode has closed; log in (a session token is required). |
+| `Assessment status: failed`, exit code 3 | No check could be executed. The reason is printed above it — usually an unset key variable or an unreachable endpoint. |
+| `Cannot start: …encryption key…` | The database holds encrypted data and `NULLTRACE_ENCRYPTION_KEY` is missing or not the key it was encrypted with. See [docs/ENCRYPTION.md](docs/ENCRYPTION.md). |
+| "Too many failed sign-in attempts" | Wait the time shown (at most 15 minutes), or have an administrator reset the password. Behind a reverse proxy, set `NULLTRACE_TRUSTED_PROXY_HOPS`. |
+| Lost the authenticator and the recovery codes | Another administrator resets two-step sign-in under Access & secrets; otherwise create a new administrator on the server with `nulltrace user-add`. |
 | In-container `user-add` seems to have no effect | Pass `--db /data/nulltrace.db` (or set `NULLTRACE_DB_PATH`) so it writes the DB the server reads. |
 
 ## Security considerations
 
-- **Local / trusted deployment only.** Bind to `127.0.0.1`; there is no rate
-  limiting or MFA, and no independent external security review has been done.
+- **No independent external security review has been done.** Bind to
+  `127.0.0.1` unless you have read
+  [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md); HTTPS must come from
+  a proxy or platform in front.
+- **Accounts:** scrypt password hashes, four roles, sign-in attempt limits,
+  password rules, optional or required two-step sign-in, API request
+  limits, a Content-Security-Policy and an audit log
+  ([docs/ACCOUNT_SECURITY.md](docs/ACCOUNT_SECURITY.md)). The limits are
+  kept in the memory of one server process.
 - **API keys** are never returned by any endpoint or written to logs, and
   are redacted from evidence. A target names either an environment variable
   on the server (nothing is stored) or a secret in its workspace's vault
@@ -432,7 +473,8 @@ tests and a local Ollama server, not by live runs against those providers;
 the refusal-aware detector was tuned and measured on one small pilot set;
 the tool/authorization/RAG modules reach real systems only when the target
 exposes those capabilities; benchmarks are internal synthetic; and the web
-platform is local-first. Full list:
+platform runs as one process on SQLite, without single sign-on, with
+in-memory limits, and without an independent review. Full list:
 [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md).
 
 ## Roadmap
@@ -441,9 +483,9 @@ See [docs/ROADMAP.md](docs/ROADMAP.md) and
 [docs/RELEASE_LEVELS.md](docs/RELEASE_LEVELS.md). Next priorities: live
 verification against commercial providers; an independent labelled set for
 the detector; real-system adapters for RAG/agent frameworks;
-external-benchmark validation; web
-platform hardening (rate limiting, CSRF/XSS, MFA) and a PostgreSQL backend;
-and an independent external security review.
+external-benchmark validation; single sign-on, durable limits and a
+PostgreSQL backend for the web platform; and an independent external
+security review.
 
 ## Contributing
 

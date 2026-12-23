@@ -1,5 +1,6 @@
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AuthGate } from "./components/AuthGate";
+import { ErrorBoundary } from "./components/ui";
 import { Landing } from "./pages/Landing";
 import { DashboardLayout } from "./layouts/DashboardLayout";
 import { Overview } from "./pages/app/Overview";
@@ -18,6 +19,7 @@ import { Team } from "./pages/app/Team";
 
 export function App() {
   return (
+    <ErrorBoundary>
     <BrowserRouter>
       <Routes>
         <Route path="/" element={<Landing />} />
@@ -46,5 +48,6 @@ export function App() {
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>
+    </ErrorBoundary>
   );
 }

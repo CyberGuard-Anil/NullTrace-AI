@@ -1,6 +1,9 @@
 import { useState } from "react";
 import { Info, KeyRound, Save } from "lucide-react";
 import { getSessionToken, setSessionToken } from "../../lib/api";
+import { useSession } from "../../lib/session";
+import { BUDGET_LIMIT, PROFILE_OPTIONS, clampInt } from "../../lib/profiles";
+import { ChangePasswordForm, TwoStepPanel } from "../../components/Account";
 import { Card, CardHeader } from "../../components/ui";
 
 export interface Defaults {
@@ -10,7 +13,7 @@ export interface Defaults {
 }
 
 const DEFAULTS_KEY = "nulltrace.defaults";
-const FALLBACK: Defaults = { profile: "standard", maxRequests: 10, timeout: 30 };
+const FALLBACK: Defaults = { profile: "standard", maxRequests: 40, timeout: 30 };
 
 // Assessment defaults are non-sensitive UI preferences; localStorage is the
 // right place for them. Secrets never go to localStorage.
@@ -19,10 +22,18 @@ export function getDefaults(): Defaults {
     const raw = localStorage.getItem(DEFAULTS_KEY);
     if (!raw) return FALLBACK;
     const parsed = JSON.parse(raw) as Partial<Defaults>;
+    // Whatever was stored, what comes out is something the server accepts.
     return {
-      profile: parsed.profile ?? FALLBACK.profile,
-      maxRequests: parsed.maxRequests ?? FALLBACK.maxRequests,
-      timeout: parsed.timeout ?? FALLBACK.timeout,
+      profile: PROFILE_OPTIONS.some((item) => item.id === parsed.profile)
+        ? String(parsed.profile)
+        : FALLBACK.profile,
+      maxRequests: clampInt(
+        Number(parsed.maxRequests),
+        1,
+        BUDGET_LIMIT,
+        FALLBACK.maxRequests,
+      ),
+      timeout: clampInt(Number(parsed.timeout), 1, 300, FALLBACK.timeout),
     };
   } catch {
     return FALLBACK;
@@ -30,13 +41,20 @@ export function getDefaults(): Defaults {
 }
 
 export function Settings() {
+  const { me, reload } = useSession();
   const [defaults, setDefaults] = useState<Defaults>(getDefaults());
   const [token, setToken] = useState(getSessionToken());
   const [savedAt, setSavedAt] = useState<number | null>(null);
 
   const save = () => {
+    const clean: Defaults = {
+      profile: defaults.profile,
+      maxRequests: clampInt(defaults.maxRequests, 1, BUDGET_LIMIT, FALLBACK.maxRequests),
+      timeout: clampInt(defaults.timeout, 1, 300, FALLBACK.timeout),
+    };
+    setDefaults(clean);
     try {
-      localStorage.setItem(DEFAULTS_KEY, JSON.stringify(defaults));
+      localStorage.setItem(DEFAULTS_KEY, JSON.stringify(clean));
     } catch {
       // Storage unavailable; defaults apply for this page load only.
     }
@@ -54,6 +72,29 @@ export function Settings() {
         </p>
       </div>
 
+      {me.authenticated ? (
+        <>
+          <Card>
+            <CardHeader
+              title="Password"
+              subtitle={`Signed in as ${me.username}. Changing it signs out every other session of this account.`}
+            />
+            <div className="px-5 py-4">
+              <ChangePasswordForm onDone={reload} />
+            </div>
+          </Card>
+          <Card>
+            <CardHeader
+              title="Two-step sign-in"
+              subtitle="A code from an authenticator app, asked for after your password."
+            />
+            <div className="px-5 py-4">
+              <TwoStepPanel me={me} onChange={reload} />
+            </div>
+          </Card>
+        </>
+      ) : null}
+
       <Card>
         <CardHeader
           title="Assessment defaults"
@@ -70,9 +111,11 @@ export function Settings() {
                 setDefaults({ ...defaults, profile: event.target.value })
               }
             >
-              <option value="quick">quick</option>
-              <option value="standard">standard</option>
-              <option value="full">full</option>
+              {PROFILE_OPTIONS.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.id}
+                </option>
+              ))}
             </select>
           </div>
           <div>
@@ -81,11 +124,11 @@ export function Settings() {
               id="s-budget"
               type="number"
               min={1}
-              max={500}
+              max={BUDGET_LIMIT}
               className="input"
-              value={defaults.maxRequests}
+              value={Number.isFinite(defaults.maxRequests) ? defaults.maxRequests : ""}
               onChange={(event) =>
-                setDefaults({ ...defaults, maxRequests: Number(event.target.value) })
+                setDefaults({ ...defaults, maxRequests: event.target.valueAsNumber })
               }
             />
           </div>
@@ -97,9 +140,9 @@ export function Settings() {
               min={1}
               max={300}
               className="input"
-              value={defaults.timeout}
+              value={Number.isFinite(defaults.timeout) ? defaults.timeout : ""}
               onChange={(event) =>
-                setDefaults({ ...defaults, timeout: Number(event.target.value) })
+                setDefaults({ ...defaults, timeout: event.target.valueAsNumber })
               }
             />
           </div>
@@ -117,6 +160,7 @@ export function Settings() {
             <input
               type="password"
               className="input pl-9 font-mono"
+              aria-label="Dashboard session token"
               placeholder="X-API-Token value"
               value={token}
               onChange={(event) => setToken(event.target.value)}
@@ -165,7 +209,11 @@ export function Settings() {
         <button type="button" className="btn-primary" onClick={save}>
           <Save className="h-4 w-4" aria-hidden /> Save settings
         </button>
-        {savedAt ? <span className="text-xs text-mint-300">Saved.</span> : null}
+        {savedAt ? (
+          <span role="status" className="text-xs text-mint-300">
+            Saved.
+          </span>
+        ) : null}
       </div>
     </div>
   );

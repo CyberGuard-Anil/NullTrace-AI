@@ -69,7 +69,11 @@ then names the secret instead of an environment variable.
   the same name; targets that use it keep working.
 - **It is bound to a host** (`api.example.com`, several hosts, or
   `*.example.com`). A target on any other host is refused, when the target
-  is registered and again each time an assessment starts.
+  is registered and again each time an assessment starts. The hosts are
+  part of what the encryption authenticates, so changing them in the
+  database file makes the secret unreadable instead of sendable elsewhere.
+  (Secrets stored by version 0.6.0 were not sealed this way; they are
+  re-sealed automatically the first time 0.7.0 starts with the key.)
 - A target that uses a vault secret is given that one value and does not
   read the server's environment.
 - It belongs to one workspace. Another workspace cannot list, use or

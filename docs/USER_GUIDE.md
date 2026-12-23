@@ -88,7 +88,7 @@ uv run nulltrace serve
 
 ```bash
 curl -s http://127.0.0.1:8787/api/health      # {"status":"ok"}
-curl -s http://127.0.0.1:8787/api/version     # {"project":"NullTrace AI","version":"0.6.0"}
+curl -s http://127.0.0.1:8787/api/version     # {"project":"NullTrace AI","version":"0.7.0"}
 ```
 
 ### (Optional) enable login
@@ -264,7 +264,7 @@ The canonical artifact is the JSON report (schema version 1.0). Archive the
 JSON file to preserve an assessment's evidence; the Markdown is a rendered
 view of the same data. The backing SQLite database (`data/nulltrace.db`) also
 retains assessments and findings; back it up with
-`sqlite3 data/nulltrace.db ".backup data/backup.db"`.
+`nulltrace backup backups/nulltrace.db` (safe while the server runs).
 
 ---
 

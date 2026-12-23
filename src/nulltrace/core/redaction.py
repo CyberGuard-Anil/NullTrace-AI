@@ -12,8 +12,12 @@ Redaction replaces, it never truncates evidence silently: the marker makes
 clear that content was removed.
 """
 
+import base64
+import html
+import json
 import re
 from collections.abc import Iterable
+from urllib.parse import quote, quote_plus
 
 REDACTED = "[REDACTED]"
 
@@ -51,7 +55,8 @@ def redact_text(
 
     for secret in known_secrets:
         if secret and len(secret) >= 4:
-            result = result.replace(secret, REDACTED)
+            for form in _forms(secret):
+                result = result.replace(form, REDACTED)
 
     kept = [marker for marker in preserve if marker and marker in result]
 
@@ -72,6 +77,33 @@ def redact_text(
 
     pieces.append(_redact_patterns(result[position:]))
     return "".join(pieces)
+
+
+def _forms(secret: str) -> list[str]:
+    """A secret as it is, and as an endpoint may echo it back encoded.
+
+    An error page that repeats the Authorization header often does so
+    JSON-escaped, URL-encoded, HTML-escaped or as base64.
+    """
+
+    raw = secret.encode("utf-8")
+    escaped = json.dumps(secret)[1:-1]
+    forms = {
+        secret,
+        escaped,
+        json.dumps(secret, ensure_ascii=False)[1:-1],
+        secret.replace("/", "\\/"),
+        escaped.replace("/", "\\/"),
+        quote(secret, safe=""),
+        quote_plus(secret),
+        html.escape(secret, quote=True),
+        base64.b64encode(raw).decode("ascii"),
+        base64.b64encode(raw).decode("ascii").rstrip("="),
+        base64.urlsafe_b64encode(raw).decode("ascii"),
+        base64.urlsafe_b64encode(raw).decode("ascii").rstrip("="),
+    }
+    # Longest first, so a longer form is not left half replaced.
+    return sorted((form for form in forms if len(form) >= 4), key=len, reverse=True)
 
 
 def _redact_patterns(text: str) -> str:

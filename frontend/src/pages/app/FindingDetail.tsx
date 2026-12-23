@@ -3,11 +3,13 @@ import { Link, useParams } from "react-router-dom";
 import { ArrowLeft, ClipboardCheck } from "lucide-react";
 import { api, ApiError } from "../../lib/api";
 import { useAsync } from "../../lib/useAsync";
+import { useSession } from "../../lib/session";
 import type { ValidationStatus } from "../../lib/types";
 import {
   Card,
   CardHeader,
   ConfidenceBadge,
+  ErrorNote,
   ErrorState,
   SeverityBadge,
   Spinner,
@@ -45,9 +47,11 @@ export function FindingDetail() {
   const [note, setNote] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { can } = useSession();
 
-  if (finding.loading) return <Spinner />;
-  if (finding.error)
+  // The page stays in place while a review is saved and read back.
+  if (finding.loading && !finding.data) return <Spinner />;
+  if (finding.error && !finding.data)
     return <ErrorState message={finding.error} onRetry={finding.reload} />;
 
   const data = finding.data;
@@ -58,7 +62,7 @@ export function FindingDetail() {
     setError(null);
     try {
       await api.reviewFinding(data.finding_id, status, note ?? data.review_note ?? "");
-      finding.reload();
+      finding.refresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
@@ -158,6 +162,22 @@ export function FindingDetail() {
               title="Human review"
               subtitle="A potential vulnerability never becomes confirmed automatically."
             />
+            {!can("analyst") ? (
+              <div className="space-y-3 px-5 py-4 text-xs text-tx-2">
+                <p className="flex items-center gap-2">
+                  Review state: <ValidationBadge status={data.validation_status} />
+                </p>
+                {data.review_note ? (
+                  <p className="whitespace-pre-wrap rounded-lg border border-line bg-ink-900 px-3 py-2 text-tx-1">
+                    {data.review_note}
+                  </p>
+                ) : null}
+                <p className="text-tx-3">
+                  Your role can read findings. Reviewing them needs the
+                  analyst role.
+                </p>
+              </div>
+            ) : (
             <div className="space-y-3 px-5 py-4">
               {REVIEW_OPTIONS.map((option) => (
                 <button
@@ -186,9 +206,14 @@ export function FindingDetail() {
                   id="review-note"
                   className="input min-h-[90px] resize-y"
                   placeholder="How was this verified or rejected?"
+                  maxLength={2000}
+                  aria-describedby="review-note-count"
                   value={note ?? data.review_note ?? ""}
                   onChange={(event) => setNote(event.target.value)}
                 />
+                <p id="review-note-count" className="mt-1 text-right text-[11px] text-tx-3">
+                  {(note ?? data.review_note ?? "").length} / 2000
+                </p>
                 <button
                   type="button"
                   className="btn-ghost mt-2 w-full"
@@ -198,12 +223,9 @@ export function FindingDetail() {
                   {saving ? "Saving…" : "Save note"}
                 </button>
               </div>
-              {error ? (
-                <p className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
-                  {error}
-                </p>
-              ) : null}
+              {error ? <ErrorNote>{error}</ErrorNote> : null}
             </div>
+            )}
           </Card>
         </div>
       </div>

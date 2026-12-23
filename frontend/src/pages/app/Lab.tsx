@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { api } from "../../lib/api";
 import { useAsync } from "../../lib/useAsync";
+import { useSession } from "../../lib/session";
 import type { DemoTarget } from "../../lib/types";
 import {
   Card,
@@ -41,6 +42,7 @@ function SimulatedBadge() {
 }
 
 export function Lab() {
+  const { can } = useSession();
   const targets = useAsync(() => api.demoTargets(), []);
   const [details, setDetails] = useState<DemoTarget | null>(null);
   const [launch, setLaunch] = useState<DemoTarget | null>(null);
@@ -116,14 +118,16 @@ export function Lab() {
                 >
                   <Boxes className="h-4 w-4" aria-hidden /> Details
                 </button>
-                <button
-                  type="button"
-                  className="btn-primary"
-                  onClick={() => setLaunch(target)}
-                >
-                  <Play className="h-4 w-4" aria-hidden /> Run Security
-                  Assessment
-                </button>
+                {can("researcher") ? (
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={() => setLaunch(target)}
+                  >
+                    <Play className="h-4 w-4" aria-hidden /> Run Security
+                    Assessment
+                  </button>
+                ) : null}
               </div>
             </Card>
           ))}
@@ -190,16 +194,18 @@ export function Lab() {
               <button type="button" className="btn-ghost" onClick={() => setDetails(null)}>
                 Close
               </button>
-              <button
-                type="button"
-                className="btn-primary"
-                onClick={() => {
-                  setLaunch(details);
-                  setDetails(null);
-                }}
-              >
-                <Play className="h-4 w-4" aria-hidden /> Run Security Assessment
-              </button>
+              {can("researcher") ? (
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => {
+                    setLaunch(details);
+                    setDetails(null);
+                  }}
+                >
+                  <Play className="h-4 w-4" aria-hidden /> Run Security Assessment
+                </button>
+              ) : null}
             </div>
           </div>
         </Modal>

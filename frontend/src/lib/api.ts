@@ -93,7 +93,15 @@ export interface Workspace extends WorkspaceRef {
   findings: number;
 }
 
-export interface Me {
+/** What a signed-in account still has to do before it can work. */
+export interface AccountState {
+  mfa_enabled: boolean;
+  must_change_password: boolean;
+  mfa_setup_required: boolean;
+  recovery_codes_left: number;
+}
+
+export interface Me extends AccountState {
   username: string;
   role: string;
   authenticated: boolean;
@@ -102,6 +110,18 @@ export interface Me {
   /** Whether this server encrypts stored prompts, reports and findings. */
   encryption: boolean;
 }
+
+export interface AuditEntry {
+  ts: string;
+  actor: string;
+  action: string;
+  detail: string;
+  outcome: string;
+}
+
+// Raised on the window so the shell can react wherever the request was made.
+export const SIGNED_OUT_EVENT = "nulltrace:signed-out";
+export const ACCOUNT_EVENT = "nulltrace:account-required";
 
 /** A credential in the workspace's vault. Its value is never sent back. */
 export interface VaultSecret {
@@ -126,6 +146,8 @@ export interface PlatformUser {
   created_at: string;
   disabled: boolean;
   platform_admin: boolean;
+  mfa_enabled: boolean;
+  must_change_password: boolean;
 }
 
 export interface AuthStatus {
@@ -141,11 +163,58 @@ export interface AuthStatus {
 
 export class ApiError extends Error {
   status: number;
+  /** The password was accepted; a verification code is needed as well. */
+  mfaRequired = false;
 
   constructor(status: number, message: string) {
     super(message);
     this.status = status;
   }
+}
+
+// The server describes a refused field as a list; say it in a sentence.
+function describeDetail(detail: unknown): string | null {
+  if (typeof detail === "string") return detail;
+  if (!Array.isArray(detail)) return null;
+  const parts = detail.slice(0, 4).map((item: unknown) => {
+    const entry = item as { loc?: unknown; msg?: unknown };
+    const where = Array.isArray(entry.loc)
+      ? entry.loc
+          .filter((part) => part !== "body" && part !== "query")
+          .join(" ")
+          .replace(/_/g, " ")
+      : "";
+    const what = typeof entry.msg === "string" ? entry.msg : "is not valid";
+    return where ? `${where}: ${what}` : what;
+  });
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+async function failure(response: Response): Promise<ApiError> {
+  let message = `Request failed (${response.status})`;
+  let mfaRequired = false;
+  try {
+    const data = (await response.json()) as {
+      detail?: unknown;
+      mfa_required?: unknown;
+    };
+    message = describeDetail(data.detail) ?? message;
+    mfaRequired = data.mfa_required === true;
+  } catch {
+    // Non-JSON error body; keep the generic message.
+  }
+  if (response.status === 429) {
+    const wait = Number(response.headers.get("Retry-After") ?? "");
+    if (wait > 0) {
+      const minutes = Math.ceil(wait / 60);
+      message += ` Try again in ${
+        wait < 90 ? `${Math.ceil(wait)} seconds` : `${minutes} minutes`
+      }.`;
+    }
+  }
+  const error = new ApiError(response.status, message);
+  error.mfaRequired = mfaRequired;
+  return error;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -159,14 +228,23 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, { ...init, headers });
 
   if (!response.ok) {
-    let detail = `Request failed (${response.status})`;
-    try {
-      const data = (await response.json()) as { detail?: unknown };
-      if (typeof data.detail === "string") detail = data.detail;
-    } catch {
-      // Non-JSON error body; keep the generic message.
+    const error = await failure(response);
+    const signingIn = path.startsWith("/api/auth/login");
+
+    if (response.status === 401 && !signingIn && getUserToken()) {
+      // The session ended (expired, signed out elsewhere, account
+      // disabled): back to the sign-in screen instead of an error that
+      // "Retry" can never clear.
+      setUserToken("");
+      setSelectedWorkspace(null);
+      window.dispatchEvent(new Event(SIGNED_OUT_EVENT));
+    } else if (
+      response.status === 403 &&
+      /^(Change your password|Set up two-step)/.test(error.message)
+    ) {
+      window.dispatchEvent(new Event(ACCOUNT_EVENT));
     }
-    throw new ApiError(response.status, detail);
+    throw error;
   }
 
   if (response.status === 204) return undefined as T;
@@ -174,19 +252,27 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
+export type ReportFormat = "json" | "markdown" | "html" | "sarif" | "junit";
+
+const REPORT_EXTENSIONS: Record<ReportFormat, string> = {
+  json: "json",
+  markdown: "md",
+  html: "html",
+  sarif: "sarif",
+  junit: "junit.xml",
+};
+
 export const api = {
   health: () => request<{ status: string }>("/api/health"),
   version: () => request<{ project: string; version: string }>("/api/version"),
 
   authStatus: () => request<AuthStatus>("/api/auth/status"),
-  login: async (username: string, password: string) => {
-    const result = await request<{
-      token: string;
-      role: string;
-      username: string;
-    }>("/api/auth/login", {
+  login: async (username: string, password: string, code = "") => {
+    const result = await request<
+      { token: string; role: string; username: string } & AccountState
+    >("/api/auth/login", {
       method: "POST",
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({ username, password, code }),
     });
     setSelectedWorkspace(null);
     setUserToken(result.token);
@@ -201,6 +287,27 @@ export const api = {
     }
   },
   me: () => request<Me>("/api/auth/me"),
+
+  changePassword: (current_password: string, new_password: string) =>
+    request<void>("/api/auth/password", {
+      method: "POST",
+      body: JSON.stringify({ current_password, new_password }),
+    }),
+  mfaSetup: (password: string) =>
+    request<{ secret: string; otpauth_uri: string }>("/api/auth/mfa/setup", {
+      method: "POST",
+      body: JSON.stringify({ password }),
+    }),
+  mfaEnable: (code: string) =>
+    request<{ recovery_codes: string[] }>("/api/auth/mfa/enable", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    }),
+  mfaDisable: (password: string, code: string) =>
+    request<void>("/api/auth/mfa/disable", {
+      method: "POST",
+      body: JSON.stringify({ password, code }),
+    }),
 
   workspaces: () => request<Workspace[]>("/api/workspaces"),
   createWorkspace: (name: string) =>
@@ -225,7 +332,12 @@ export const api = {
   encryptionStatus: () => request<EncryptionStatus>("/api/encryption"),
 
   users: () => request<PlatformUser[]>("/api/users"),
-  createUser: (payload: { username: string; password: string; role: string }) =>
+  createUser: (payload: {
+    username: string;
+    password: string;
+    role: string;
+    workspace_id?: number;
+  }) =>
     request<{ id: number }>("/api/users", {
       method: "POST",
       body: JSON.stringify(payload),
@@ -234,6 +346,22 @@ export const api = {
     request<void>(`/api/users/${id}/disable?disabled=${disabled}`, {
       method: "PATCH",
     }),
+  setUserRole: (id: number, role: string) =>
+    request<void>(`/api/users/${id}/role`, {
+      method: "PATCH",
+      body: JSON.stringify({ role }),
+    }),
+  resetUserPassword: (id: number, new_password: string) =>
+    request<void>(`/api/users/${id}/password`, {
+      method: "POST",
+      body: JSON.stringify({ new_password }),
+    }),
+  resetUserMfa: (id: number) =>
+    request<void>(`/api/users/${id}/mfa`, { method: "DELETE" }),
+  deleteUser: (id: number) =>
+    request<void>(`/api/users/${id}`, { method: "DELETE" }),
+  audit: (scope: "workspace" | "platform" = "workspace") =>
+    request<AuditEntry[]>(`/api/audit?scope=${scope}`),
 
   modules: () => request<ModuleInfo[]>("/api/modules"),
 
@@ -294,21 +422,37 @@ export const api = {
       body: JSON.stringify({ validation_status, note }),
     }),
 
-  reportUrl: (assessmentId: string, format: "json" | "markdown") =>
+  reportUrl: (assessmentId: string, format: ReportFormat) =>
     `/api/assessments/${assessmentId}/report?format=${format}`,
 
-  downloadReport: async (assessmentId: string, format: "json" | "markdown") => {
+  estimateAssessment: (payload: {
+    target_id: string;
+    profile: string;
+    modules?: string[] | null;
+  }) =>
+    request<{ requests: number | null }>("/api/assessments/estimate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  cancelAssessment: (assessmentId: string) =>
+    request<{ id: string; cancelling: boolean }>(
+      `/api/assessments/${assessmentId}/cancel`,
+      { method: "POST" },
+    ),
+
+  downloadReport: async (assessmentId: string, format: ReportFormat) => {
     // The same credentials as every other request: the login session and
     // the selected workspace, not only the optional shared token.
     const response = await fetch(api.reportUrl(assessmentId, format), {
       headers: authHeaders(),
     });
-    if (!response.ok) throw new ApiError(response.status, "Download failed.");
+    if (!response.ok) throw await failure(response);
     const blob = await response.blob();
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = `${assessmentId}.${format === "json" ? "json" : "md"}`;
+    anchor.download = `${assessmentId}.${REPORT_EXTENSIONS[format]}`;
     anchor.click();
     URL.revokeObjectURL(url);
   },

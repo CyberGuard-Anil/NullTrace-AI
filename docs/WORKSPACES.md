@@ -128,4 +128,8 @@ Read this before putting more than one customer on an installation.
   workspace stays readable to whoever has both the backup and the key.
 - **Shared, read-only material is not per workspace:** the security
   modules, the Demo Lab targets and the AI CVE catalogue.
-- No per-workspace quotas, rate limits or usage accounting.
+- A workspace may run two assessments against real assistants at a time
+  (`NULLTRACE_MAX_RUNNING_PER_WORKSPACE`). There are no other
+  per-workspace quotas and no usage accounting.
+- Deleting a workspace is refused when it would leave the installation
+  without an enabled platform administrator.

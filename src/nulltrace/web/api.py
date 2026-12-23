@@ -14,33 +14,47 @@ Security posture:
   answered exactly like something that does not exist (404). Only a
   platform administrator can create workspaces or work inside another one
   (``X-Workspace-Id`` header).
-- API keys for assessment targets are never accepted, stored, or
-  returned — only environment-variable *names* are handled.
+- API keys for assessment targets are never returned: a target names an
+  environment variable or a secret in its workspace's encrypted vault.
 - Session tokens are stored only as hashes; CORS is restricted to
-  localhost dev origins. Still intended for local/trusted deployment —
-  see docs/SECURITY_REVIEW.md for the pending external review.
+  localhost dev origins.
+- Sign-in attempts and API requests are rate limited, accounts can use
+  two-step sign-in, every response carries browser security headers, and
+  request bodies are size limited (see docs/ACCOUNT_SECURITY.md).
+
+No independent security review has been done — see
+docs/SECURITY_REVIEW.md.
 """
 
 import logging
+import math
 import os
-from collections.abc import Callable
+import threading
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from nulltrace import __version__
 from nulltrace.intel import cve_catalogue
-from nulltrace.web.auth import Role, role_at_least
-from nulltrace.web.db import DEFAULT_WORKSPACE_ID
+from nulltrace.web.auth import Role, hash_session_token, role_at_least
+from nulltrace.web.db import DEFAULT_WORKSPACE_ID, PLATFORM_AUDIT_ID
+from nulltrace.web.limits import Throttle
 from nulltrace.web.service import (
+    MAX_REQUEST_BUDGET,
     AssessmentService,
     AuthError,
+    BusyError,
+    MfaRequired,
     NotFoundError,
     ServiceError,
 )
@@ -62,16 +76,51 @@ class Principal:
     workspace_id: int = DEFAULT_WORKSPACE_ID
     #: May create workspaces and work inside any of them.
     platform_admin: bool = False
+    #: The signed-in account; ``None`` in setup mode.
+    user_id: int | None = None
 
 
 class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=256)
+    # Authenticator or recovery code, for accounts with two-step sign-in.
+    code: str = Field(default="", max_length=32)
+
+
+# Passwords and codes are deliberately unconstrained in these models: a
+# validation error would echo the submitted value back in the response.
+# The service checks them and its messages never repeat them.
+
+
+class PasswordChange(BaseModel):
+    current_password: str
+    new_password: str
+
+
+class PasswordReset(BaseModel):
+    new_password: str
+
+
+class MfaBegin(BaseModel):
+    password: str
+
+
+class MfaCode(BaseModel):
+    code: str
+
+
+class MfaDisable(BaseModel):
+    password: str
+    code: str = ""
+
+
+class RoleChange(BaseModel):
+    role: str = Field(min_length=1, max_length=32)
 
 
 class UserCreate(BaseModel):
     username: str = Field(min_length=1, max_length=64)
-    password: str = Field(min_length=8, max_length=256)
+    password: str
     role: str = Field(default="viewer", max_length=32)
     # Platform administrators only: create the user in another workspace,
     # or make the user a platform administrator.
@@ -106,7 +155,7 @@ class TargetCreate(BaseModel):
     api_key_env: str | None = Field(default=None, max_length=120)
     api_key_secret: str = Field(default="", max_length=64)
     timeout: float = Field(default=30.0, gt=0, le=300)
-    max_requests: int = Field(default=10, ge=1, le=500)
+    max_requests: int = Field(default=10, ge=1, le=MAX_REQUEST_BUDGET)
     allow_network: bool = False
     # The assistant's system prompt, when NullTrace supplies it.
     system_prompt: str = Field(default="", max_length=100_000)
@@ -135,10 +184,16 @@ class AssessmentCreate(BaseModel):
     target_id: str = Field(min_length=1, max_length=80)
     profile: str = Field(default="standard", max_length=40)
     modules: list[str] | None = None
-    max_requests: int | None = Field(default=None, ge=1, le=500)
+    max_requests: int | None = Field(default=None, ge=1, le=MAX_REQUEST_BUDGET)
     timeout: float | None = Field(default=None, gt=0, le=300)
     allow_network: bool = False
     secure_variant: bool = False
+
+
+class AssessmentEstimate(BaseModel):
+    target_id: str = Field(min_length=1, max_length=80)
+    profile: str = Field(default="standard", max_length=40)
+    modules: list[str] | None = None
 
 
 class AssessmentDeleteBatch(BaseModel):
@@ -151,6 +206,103 @@ class FindingReview(BaseModel):
 
 
 _logger = logging.getLogger("nulltrace.web")
+
+#: Largest request body the API reads. The biggest legitimate one is a
+#: target definition with a 100,000-character system prompt.
+_MAX_BODY_BYTES = 1024 * 1024
+
+_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; font-src 'self' data:; connect-src 'self'; "
+    "object-src 'none'; base-uri 'self'; form-action 'self'; "
+    "frame-ancestors 'none'"
+)
+# The interactive API reference loads its viewer from a CDN.
+_CSP_DOCS = (
+    "default-src 'self'; script-src 'self' 'unsafe-inline' "
+    "https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' "
+    "https://cdn.jsdelivr.net; img-src 'self' data: "
+    "https://fastapi.tiangolo.com; object-src 'none'; base-uri 'self'; "
+    "frame-ancestors 'none'"
+)
+
+
+def _int_env(name: str, default: int) -> int:
+    try:
+        return max(0, int(os.getenv(name, "").strip() or default))
+    except ValueError:
+        return default
+
+
+class _BodyLimit:
+    """Refuse a request body larger than the limit, however it is sent.
+
+    ``Content-Length`` is checked before anything is read, but a chunked
+    body declares no length: this counts what actually arrives.
+    """
+
+    def __init__(self, app: ASGIApp, limit: int) -> None:
+        self.app = app
+        self.limit = limit
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        seen = 0
+
+        async def limited() -> Message:
+            nonlocal seen
+            message = await receive()
+            if message["type"] == "http.request":
+                seen += len(message.get("body", b""))
+                if seen > self.limit:
+                    raise HTTPException(
+                        status_code=413, detail="Request body too large."
+                    )
+            return message
+
+        await self.app(scope, limited, send)
+
+
+class _KnownSignIns:
+    """Username and address pairs that have signed in successfully.
+
+    Kept in memory and bounded. A pair in here is held only to its own
+    attempt limit, so wrong guesses made elsewhere cannot lock a person
+    out of the place they normally sign in from.
+    """
+
+    def __init__(self, size: int = 20_000) -> None:
+        self._size = size
+        self._lock = threading.Lock()
+        self._pairs: OrderedDict[str, None] = OrderedDict()
+
+    def add(self, pair: str) -> None:
+        with self._lock:
+            self._pairs[pair] = None
+            self._pairs.move_to_end(pair)
+            while len(self._pairs) > self._size:
+                self._pairs.popitem(last=False)
+
+    def __contains__(self, pair: str) -> bool:
+        with self._lock:
+            return pair in self._pairs
+
+
+def _printable(text: str, limit: int = 64) -> str:
+    """Text chosen by a caller, made safe to store and show in a log."""
+
+    return "".join(ch if ch.isprintable() else "?" for ch in text)[:limit]
+
+
+def _too_many(wait: float, detail: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=429,
+        content={"detail": detail},
+        headers={"Retry-After": str(max(1, math.ceil(wait)))},
+    )
 
 
 def _maybe_bootstrap_admin(service: AssessmentService) -> None:
@@ -175,7 +327,12 @@ def _maybe_bootstrap_admin(service: AssessmentService) -> None:
         # Users already exist; never overwrite or reset them.
         return
     try:
-        service.create_user(username, password, "admin", platform_admin=True)
+        # The operator's own choice, made before password rules existed in
+        # some deployments: a rule added later must not leave setup mode
+        # open where it used to be closed.
+        service.create_user(
+            username, password, "admin", platform_admin=True, enforce_policy=False
+        )
     except ServiceError as exc:
         _logger.error("First-admin bootstrap skipped: %s", exc)
         return
@@ -190,6 +347,22 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         db_path or Path(os.getenv("NULLTRACE_DB_PATH", str(DEFAULT_DB_PATH)))
     )
     _maybe_bootstrap_admin(service)
+    interrupted = service.recover_interrupted()
+    if interrupted:
+        _logger.warning(
+            "%d assessment(s) were interrupted by a restart and marked failed.",
+            interrupted,
+        )
+
+    # Failed sign-ins: per account from one address, per account from
+    # anywhere, and per address. All within 15 minutes.
+    login_pair = Throttle(5, 900)
+    login_name = Throttle(20, 900)
+    login_addr = Throttle(40, 900)
+    per_minute = _int_env("NULLTRACE_RATE_LIMIT_PER_MINUTE", 600)
+    api_session = Throttle(per_minute, 60)
+    api_addr = Throttle(per_minute * 5, 60)
+    known_sign_ins = _KnownSignIns()
 
     app = FastAPI(
         title="NullTrace AI",
@@ -209,6 +382,105 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "X-Workspace-Id",
         ],
     )
+
+    app.add_middleware(_BodyLimit, limit=_MAX_BODY_BYTES)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        # Where and why, never the value: a rejected request can carry a
+        # password or a credential, and the default answer repeats it.
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": [
+                    {
+                        "loc": [str(part) for part in error.get("loc", ())],
+                        "msg": str(error.get("msg", "Invalid value.")),
+                        "type": str(error.get("type", "")),
+                    }
+                    for error in exc.errors()
+                ]
+            },
+        )
+
+    app.state.service = service
+    app.state.throttles = {
+        "login_pair": login_pair,
+        "login_name": login_name,
+        "login_addr": login_addr,
+        "api_session": api_session,
+        "api_addr": api_addr,
+    }
+
+    def client_ip(request: Request) -> str:
+        """The caller's address.
+
+        Behind reverse proxies the connection comes from the proxy, and the
+        caller's address is in ``X-Forwarded-For``. That header is believed
+        only as far as the operator says there are proxies
+        (``NULLTRACE_TRUSTED_PROXY_HOPS``): anything further left is
+        whatever the caller chose to send.
+        """
+
+        hops = _int_env("NULLTRACE_TRUSTED_PROXY_HOPS", 0)
+        if hops:
+            chain = [
+                part.strip()
+                for part in request.headers.get("X-Forwarded-For", "").split(",")
+                if part.strip()
+            ]
+            if len(chain) >= hops:
+                return chain[-hops][:64]
+        return request.client.host if request.client else "unknown"
+
+    @app.middleware("http")
+    async def harden(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        path = request.url.path
+        is_api = path.startswith("/api/")
+
+        if is_api:
+            length = request.headers.get("content-length", "")
+            if length and (not length.isdigit() or int(length) > _MAX_BODY_BYTES):
+                return JSONResponse(
+                    status_code=413, content={"detail": "Request body too large."}
+                )
+            if path != "/api/health":
+                token = request.headers.get("X-Session-Token")
+                wait = api_addr.allow(client_ip(request))
+                if not wait and token:
+                    wait = api_session.allow(hash_session_token(token))
+                if wait:
+                    return _too_many(wait, "Too many requests. Slow down.")
+
+        response = await call_next(request)
+
+        headers = response.headers
+        headers.setdefault("X-Content-Type-Options", "nosniff")
+        headers.setdefault("X-Frame-Options", "DENY")
+        headers.setdefault("Referrer-Policy", "no-referrer")
+        headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+        headers.setdefault(
+            "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
+        )
+        headers.setdefault(
+            "Content-Security-Policy",
+            _CSP_DOCS if path.startswith("/api/docs") else _CSP,
+        )
+        if is_api:
+            # Results and reports must not sit in a shared or disk cache.
+            headers.setdefault("Cache-Control", "no-store")
+        if (
+            request.url.scheme == "https"
+            or request.headers.get("X-Forwarded-Proto", "").lower() == "https"
+        ):
+            headers.setdefault(
+                "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+            )
+        return response
 
     def selected_workspace(request: Request, own: int, platform_admin: bool) -> int:
         """The workspace a request works in.
@@ -252,8 +524,23 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         if token:
             user = service.resolve_session(token)
             if user is not None:
+                # An account with something left to do can reach only the
+                # /api/auth routes, where it is done.
+                if not request.url.path.startswith("/api/auth/"):
+                    state = service.account_state(user)
+                    if state["must_change_password"]:
+                        raise HTTPException(
+                            status_code=403,
+                            detail="Change your password before continuing.",
+                        )
+                    if state["mfa_setup_required"]:
+                        raise HTTPException(
+                            status_code=403,
+                            detail="Set up two-step sign-in before continuing.",
+                        )
                 platform_admin = bool(user["platform_admin"])
                 return Principal(
+                    user_id=int(user["id"]),
                     name=str(user["username"]),
                     role=Role(user["role"]),
                     authenticated=True,
@@ -306,8 +593,31 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     PResearcher = Annotated[Principal, Depends(require_role(Role.RESEARCHER))]
     PAdmin = Annotated[Principal, Depends(require_role(Role.ADMIN))]
 
-    def client_ip(request: Request) -> str:
-        return request.client.host if request.client else "unknown"
+    def require_account(request: Request) -> tuple[dict[str, Any], str]:
+        """The signed-in account itself and its session token.
+
+        For what a person does to their own account. Setup mode has no
+        account, so it does not qualify.
+        """
+
+        token = request.headers.get("X-Session-Token") or ""
+        user = service.resolve_session(token) if token else None
+        if user is None:
+            raise HTTPException(status_code=401, detail="Authentication required.")
+        return user, token
+
+    def guard_secret_check(request: Request, user: dict[str, Any]) -> str:
+        """Password and code checks are guessable: limit them like sign-in."""
+
+        key = f"{str(user['username']).lower()}|{client_ip(request)}"
+        wait = login_pair.retry_after(key)
+        if wait:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many failed attempts. Try again later.",
+                headers={"Retry-After": str(max(1, math.ceil(wait)))},
+            )
+        return key
 
     def workspace_view(workspace_id: int) -> dict[str, Any]:
         row = service.db.get_workspace(workspace_id)
@@ -351,34 +661,74 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         }
 
     @app.post("/api/auth/login")
-    def login(payload: LoginRequest, request: Request) -> dict[str, Any]:
-        known = service.db.get_user_by_name(payload.username.strip())
-        workspace_id = int(known["workspace_id"]) if known else DEFAULT_WORKSPACE_ID
+    def login(payload: LoginRequest, request: Request) -> Response:
+        name = payload.username.strip()
+        address = client_ip(request)
+        known = service.db.get_user_by_name(name)
+        pair = f"{name.lower()}|{address}"
+
+        # Every attempt is counted before it is checked, so attempts made
+        # at the same moment cannot slip past the limit together. Somewhere
+        # this account has signed in from before answers only for its own
+        # attempts: guesses made elsewhere do not lock its owner out.
+        counters = [(login_pair, pair)]
+        if pair not in known_sign_ins:
+            counters += [(login_name, name.lower()), (login_addr, address)]
+
+        counted: list[tuple[Throttle, str]] = []
+
+        def uncount() -> None:
+            for throttle, key in counted:
+                throttle.release(key)
+
+        for throttle, key in counters:
+            wait = throttle.allow(key)
+            if wait:
+                uncount()
+                return _too_many(
+                    wait, "Too many failed sign-in attempts. Try again later."
+                )
+            counted.append((throttle, key))
 
         try:
-            token = service.authenticate(payload.username, payload.password)
+            token = service.authenticate(name, payload.password, payload.code)
+        except MfaRequired as exc:
+            # The first of two steps, not a failed attempt.
+            uncount()
+            return JSONResponse(
+                status_code=401,
+                content={"detail": str(exc), "mfa_required": True},
+            )
         except AuthError as exc:
+            # A name nobody has belongs to no workspace: its attempts go to
+            # the installation's log, not into a customer's.
             service.audit(
-                workspace_id,
-                payload.username,
+                int(known["workspace_id"]) if known else PLATFORM_AUDIT_ID,
+                _printable(name),
                 "login",
-                f"from {client_ip(request)}",
+                f"from {_printable(address)}",
                 "fail",
             )
             raise HTTPException(status_code=401, detail=str(exc)) from exc
 
-        service.audit(
-            workspace_id, payload.username, "login", f"from {client_ip(request)}"
-        )
-        user = service.db.get_user_by_name(payload.username.strip())
+        uncount()
+        login_pair.reset(pair)
+        known_sign_ins.add(pair)
+        user = service.db.get_user_by_name(name)
         assert user is not None
-        return {
-            "token": token,
-            "role": user["role"],
-            "username": user["username"],
-            "platform_admin": bool(user["platform_admin"]),
-            "workspace": workspace_view(int(user["workspace_id"])),
-        }
+        service.audit(
+            int(user["workspace_id"]), name, "login", f"from {_printable(address)}"
+        )
+        return JSONResponse(
+            content={
+                "token": token,
+                "role": user["role"],
+                "username": user["username"],
+                "platform_admin": bool(user["platform_admin"]),
+                "workspace": workspace_view(int(user["workspace_id"])),
+                **service.account_state(user),
+            }
+        )
 
     @app.post("/api/auth/logout")
     def logout(request: Request) -> Response:
@@ -394,6 +744,21 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     @app.get("/api/auth/me")
     def me(principal: PView) -> dict[str, Any]:
+        user = (
+            service.db.get_user(principal.user_id)
+            if principal.user_id is not None
+            else None
+        )
+        state = (
+            service.account_state(user)
+            if user is not None
+            else {
+                "mfa_enabled": False,
+                "must_change_password": False,
+                "mfa_setup_required": False,
+                "recovery_codes_left": 0,
+            }
+        )
         return {
             "username": principal.name,
             "role": principal.role.value,
@@ -401,7 +766,88 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "platform_admin": principal.platform_admin,
             "workspace": workspace_view(principal.workspace_id),
             "encryption": service.db.encryption_enabled,
+            **state,
         }
+
+    # -- One's own account ----------------------------------------------
+
+    @app.post("/api/auth/password", status_code=204)
+    def change_password(payload: PasswordChange, request: Request) -> Response:
+        """Change one's own password; every other session is signed out."""
+
+        user, token = require_account(request)
+        key = guard_secret_check(request, user)
+        try:
+            service.change_password(
+                int(user["id"]),
+                payload.current_password,
+                payload.new_password,
+                keep_token=token,
+            )
+        except AuthError as exc:
+            login_pair.hit(key)
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ServiceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        service.audit(
+            int(user["workspace_id"]), str(user["username"]), "password.change", ""
+        )
+        return Response(status_code=204)
+
+    @app.post("/api/auth/mfa/setup")
+    def mfa_setup(payload: MfaBegin, request: Request) -> dict[str, str]:
+        """Start two-step sign-in: returns the secret for the authenticator.
+
+        Nothing changes for sign-in until the first code is confirmed.
+        """
+
+        user, _token = require_account(request)
+        key = guard_secret_check(request, user)
+        try:
+            return service.mfa_begin(int(user["id"]), payload.password)
+        except AuthError as exc:
+            login_pair.hit(key)
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ServiceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/auth/mfa/enable")
+    def mfa_enable(payload: MfaCode, request: Request) -> dict[str, Any]:
+        """Confirm the first code; returns the recovery codes, once."""
+
+        user, token = require_account(request)
+        key = guard_secret_check(request, user)
+        try:
+            codes = service.mfa_enable(int(user["id"]), payload.code)
+        except AuthError as exc:
+            login_pair.hit(key)
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except ServiceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        # A session opened elsewhere with only the password ends here.
+        service.db.delete_user_sessions(
+            int(user["id"]), keep=hash_session_token(token)
+        )
+        service.audit(
+            int(user["workspace_id"]), str(user["username"]), "mfa.enable", ""
+        )
+        return {"recovery_codes": codes}
+
+    @app.post("/api/auth/mfa/disable", status_code=204)
+    def mfa_disable(payload: MfaDisable, request: Request) -> Response:
+        user, _token = require_account(request)
+        key = guard_secret_check(request, user)
+        try:
+            service.mfa_disable(int(user["id"]), payload.password, payload.code)
+        except AuthError as exc:
+            login_pair.hit(key)
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ServiceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        service.audit(
+            int(user["workspace_id"]), str(user["username"]), "mfa.disable", ""
+        )
+        return Response(status_code=204)
 
     # ------------------------------------------------------------------
     # Secrets vault (workspace admin) and encryption status
@@ -516,6 +962,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                 principal.workspace_id,
                 user_id,
                 disabled,
+                actor_id=principal.user_id,
                 by_platform_admin=principal.platform_admin,
             )
         except NotFoundError as exc:
@@ -530,8 +977,120 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         )
         return Response(status_code=204)
 
+    def manage_user(
+        principal: Principal,
+        action: str,
+        user_id: int,
+        change: Callable[[], Any],
+        detail: str = "",
+    ) -> Any:
+        """Run a change to another user's account and record it."""
+
+        try:
+            result = change()
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ServiceError as exc:
+            # Refusals that are about who is asking, not about the input.
+            refused = "administrator" in str(exc) or "own account" in str(exc)
+            raise HTTPException(
+                status_code=403 if refused else 400, detail=str(exc)
+            ) from exc
+        service.audit(
+            principal.workspace_id,
+            principal.name,
+            action,
+            f"user_id={user_id} {detail}".strip(),
+        )
+        return result
+
+    @app.patch("/api/users/{user_id}/role", status_code=204)
+    def change_user_role(
+        user_id: int, payload: RoleChange, principal: PAdmin
+    ) -> Response:
+        manage_user(
+            principal,
+            "user.role",
+            user_id,
+            lambda: service.set_user_role(
+                principal.workspace_id,
+                user_id,
+                payload.role,
+                actor_id=principal.user_id,
+                by_platform_admin=principal.platform_admin,
+            ),
+            f"role={payload.role}",
+        )
+        return Response(status_code=204)
+
+    @app.post("/api/users/{user_id}/password", status_code=204)
+    def reset_user_password(
+        user_id: int, payload: PasswordReset, principal: PAdmin
+    ) -> Response:
+        """Set a temporary password. The user is signed out everywhere and
+        has to choose a new one at the next sign-in."""
+
+        manage_user(
+            principal,
+            "user.password_reset",
+            user_id,
+            lambda: service.reset_password(
+                principal.workspace_id,
+                user_id,
+                payload.new_password,
+                actor_id=principal.user_id,
+                by_platform_admin=principal.platform_admin,
+            ),
+        )
+        return Response(status_code=204)
+
+    @app.delete("/api/users/{user_id}/mfa", status_code=204)
+    def reset_user_mfa(user_id: int, principal: PAdmin) -> Response:
+        """Turn off two-step sign-in for a user who lost their authenticator."""
+
+        manage_user(
+            principal,
+            "user.mfa_reset",
+            user_id,
+            lambda: service.reset_mfa(
+                principal.workspace_id,
+                user_id,
+                actor_id=principal.user_id,
+                by_platform_admin=principal.platform_admin,
+            ),
+        )
+        return Response(status_code=204)
+
+    @app.delete("/api/users/{user_id}", status_code=204)
+    def delete_user(user_id: int, principal: PAdmin) -> Response:
+        name = manage_user(
+            principal,
+            "user.delete",
+            user_id,
+            lambda: service.delete_user(
+                principal.workspace_id,
+                user_id,
+                actor_id=principal.user_id,
+                by_platform_admin=principal.platform_admin,
+            ),
+        )
+        _logger.info("User '%s' deleted by '%s'.", name, principal.name)
+        return Response(status_code=204)
+
     @app.get("/api/audit")
-    def audit_log(principal: PAdmin) -> list[dict[str, Any]]:
+    def audit_log(
+        principal: PAdmin,
+        scope: Annotated[str, Query(pattern="^(workspace|platform)$")] = "workspace",
+    ) -> list[dict[str, Any]]:
+        if scope == "platform":
+            # Workspaces created and deleted, and sign-in attempts for
+            # names that do not exist: the installation's own log.
+            if not principal.platform_admin:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Only a platform administrator reads the platform log.",
+                )
+            return service.list_audit(PLATFORM_AUDIT_ID)
         return service.list_audit(principal.workspace_id)
 
     # ------------------------------------------------------------------
@@ -551,7 +1110,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         except ServiceError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         service.audit(
-            DEFAULT_WORKSPACE_ID,
+            PLATFORM_AUDIT_ID,
             principal.name,
             "workspace.create",
             f"id={workspace['id']} slug={workspace['slug']}",
@@ -571,7 +1130,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         except ServiceError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         service.audit(
-            DEFAULT_WORKSPACE_ID,
+            PLATFORM_AUDIT_ID,
             principal.name,
             "workspace.delete",
             f"id={workspace_id} removed={removed}",
@@ -701,9 +1260,14 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                 timeout=payload.timeout,
                 allow_network=payload.allow_network,
                 secure_variant=payload.secure_variant,
+                started_by=principal.name,
             )
         except NotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except BusyError as exc:
+            raise HTTPException(
+                status_code=429, detail=str(exc), headers={"Retry-After": "60"}
+            ) from exc
         except ServiceError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -713,6 +1277,45 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             f"profile={payload.profile}",
         )
         return record
+
+    @app.post("/api/assessments/estimate")
+    def estimate_assessment(
+        payload: AssessmentEstimate, principal: PResearcher
+    ) -> dict[str, Any]:
+        """How many requests a run would need. Nothing is sent anywhere."""
+
+        try:
+            return service.estimate_assessment(
+                principal.workspace_id,
+                target_id=payload.target_id,
+                profile=payload.profile,
+                modules=payload.modules,
+            )
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ServiceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/assessments/{assessment_id}/cancel")
+    def cancel_assessment(
+        assessment_id: str, principal: PResearcher
+    ) -> dict[str, Any]:
+        try:
+            result = service.cancel_assessment(
+                principal.workspace_id, assessment_id, principal.name
+            )
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ServiceError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+        service.audit(
+            principal.workspace_id,
+            principal.name,
+            "assessment.cancel",
+            f"id={assessment_id}",
+        )
+        return result
 
     @app.delete("/api/assessments/{assessment_id}", status_code=204)
     def delete_assessment(assessment_id: str, principal: PResearcher) -> Response:
@@ -784,7 +1387,9 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     def download_report(
         assessment_id: str,
         principal: PView,
-        format: Annotated[str, Query(pattern="^(json|markdown)$")] = "json",
+        format: Annotated[
+            str, Query(pattern="^(json|markdown|html|sarif|junit)$")
+        ] = "json",
     ) -> Response:
         try:
             content, media_type, filename = service.render_report(

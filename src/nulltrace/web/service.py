@@ -7,12 +7,14 @@ assessments run in a background thread so the server is never blocked by
 network waits.
 """
 
+import hmac
 import json
 import os
 import re
 import sqlite3
 import threading
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -32,7 +34,9 @@ from nulltrace.checks.registry import MODULES, PROFILES
 from nulltrace.core.budget import RequestBudget
 from nulltrace.core.models import ValidationStatus, new_assessment_id
 from nulltrace.core.redaction import redact_text
-from nulltrace.core.runner import run_assessment
+from nulltrace.core.runner import estimate_requests, run_assessment
+from nulltrace.reporting.exports import to_junit, to_sarif_json
+from nulltrace.reporting.html import to_html
 from nulltrace.reporting.render import to_markdown
 from nulltrace.targets.registry import (
     DEMO_TARGETS,
@@ -222,8 +226,50 @@ class NotFoundError(ServiceError):
     """Raised when a referenced entity does not exist."""
 
 
+#: The largest request budget one run may be given. The deepest profile
+#: needs about 1,250 requests against an instrumented assistant.
+MAX_REQUEST_BUDGET = 2000
+
+_DECOY: list[str] = []
+
+
+def _decoy_hash() -> str:
+    """A password hash for accounts that do not exist.
+
+    Sign-in verifies against it so that an unknown username takes as long
+    as a known one. Made once: making one per attempt took longer than a
+    real check and told the two apart.
+    """
+
+    if not _DECOY:
+        _DECOY.append(auth.hash_password(auth.new_session_token()))
+    return _DECOY[0]
+
+
+class BusyError(ServiceError):
+    """Too many assessments are running; try again when one has finished."""
+
+
+def _int_env(name: str, default: int) -> int:
+    try:
+        return max(0, int(os.getenv(name, "").strip() or default))
+    except ValueError:
+        return default
+
+
+def mfa_policy() -> str:
+    """Who must use two-step sign-in: "", "admin" or "all"."""
+
+    value = os.getenv("NULLTRACE_REQUIRE_MFA", "").strip().lower()
+    return value if value in {"admin", "all"} else ""
+
+
 class AuthError(ServiceError):
     """Raised for authentication/authorization failures."""
+
+
+class MfaRequired(AuthError):
+    """The password was right; a verification code is needed as well."""
 
 
 class AssessmentService:
@@ -231,6 +277,23 @@ class AssessmentService:
         # Raises when the key is malformed, or missing for a database that
         # holds encrypted data: the server does not start half-working.
         self.db = Database(db_path, master_key=crypto.key_from_env())
+        # Serializes "is there room for another run" with starting it.
+        self._start_lock = threading.Lock()
+        # Budgets of the assessments running in this process: cancelling
+        # one is what stops its run.
+        self._running: dict[str, RequestBudget] = {}
+
+    def recover_interrupted(self) -> int:
+        """Close assessments left "running" by a server that stopped.
+
+        Called once when the server starts. An installation is one server
+        process, so nothing can still be running at that point.
+        """
+
+        return self.db.fail_interrupted_assessments(
+            "Interrupted: the server stopped while this assessment was "
+            "running. Start it again."
+        )
 
     # ------------------------------------------------------------------
     # Authentication, users, audit
@@ -248,6 +311,8 @@ class AssessmentService:
         role: str,
         workspace: int = DEFAULT_WORKSPACE_ID,
         platform_admin: bool | None = None,
+        *,
+        enforce_policy: bool = True,
     ) -> int:
         """Create a user in a workspace.
 
@@ -261,11 +326,24 @@ class AssessmentService:
         parsed_role = auth.parse_role(role)
         if self.db.get_workspace(workspace) is None:
             raise ServiceError("Workspace not found.")
+        first = self.setup_mode()
+        if first and parsed_role is not auth.Role.ADMIN:
+            # Otherwise setup mode would end with nobody able to administer.
+            raise ServiceError(
+                "The first account of an installation must have the admin role."
+            )
         if platform_admin is None:
-            platform_admin = self.setup_mode() and parsed_role is auth.Role.ADMIN
+            platform_admin = first
+        if first and not platform_admin:
+            raise ServiceError(
+                "The first account of an installation must be a platform "
+                "administrator."
+            )
         if platform_admin and parsed_role is not auth.Role.ADMIN:
             raise ServiceError("A platform administrator must have the admin role.")
         try:
+            if enforce_policy:
+                auth.check_password_policy(password, username)
             password_hash = auth.hash_password(password)
         except ValueError as exc:
             raise ServiceError(str(exc)) from exc
@@ -279,18 +357,27 @@ class AssessmentService:
             platform_admin=platform_admin,
         )
 
-    def authenticate(self, username: str, password: str) -> str:
-        """Verify credentials and return a new session token (raw)."""
+    def authenticate(self, username: str, password: str, code: str = "") -> str:
+        """Verify credentials and return a new session token (raw).
+
+        Raises ``MfaRequired`` when the password is right and the account
+        needs a verification code that was not given, and ``AuthError`` for
+        everything else, with one message whatever was wrong.
+        """
 
         user = self.db.get_user_by_name(username.strip())
         # Always run a hash verification to reduce username enumeration
         # via timing, even when the user does not exist.
-        stored = user["password_hash"] if user else auth.hash_password(
-            "x" * 12
-        )
+        stored = user["password_hash"] if user else _decoy_hash()
         valid = auth.verify_password(password, stored)
         if not user or bool(user["disabled"]) or not valid:
             raise AuthError("Invalid username or password.")
+
+        if bool(user["mfa_enabled"]):
+            if not code.strip():
+                raise MfaRequired("A verification code is required.")
+            if not self._second_factor_ok(user, code):
+                raise AuthError("Invalid username or password.")
 
         token = auth.new_session_token()
         self.db.create_session(
@@ -298,7 +385,219 @@ class AssessmentService:
             int(user["id"]),
             auth.session_expiry(),
         )
+        # Same clock and format as the stored expiry times.
+        self.db.purge_expired_sessions(datetime.now(UTC).isoformat())
         return token
+
+    def _second_factor_ok(self, user: dict[str, Any], code: str) -> bool:
+        """Check an authenticator code or use up a recovery code."""
+
+        user_id = int(user["id"])
+        normalized = auth.normalize_code(code)
+        if len(normalized) == auth.TOTP_DIGITS and normalized.isdigit():
+            try:
+                secret = self.db.get_mfa_secret(user)
+            except EncryptionError:
+                return False
+            if not secret:
+                return False
+            counter = auth.verify_totp(
+                secret, normalized, last_counter=int(user["mfa_last_counter"])
+            )
+            # Refused when the same code was used a moment ago.
+            return counter is not None and self.db.advance_mfa_counter(
+                user_id, counter
+            )
+        return self.db.consume_recovery_code(
+            user_id, auth.hash_recovery_code(normalized)
+        )
+
+    # -- A user's own account -------------------------------------------
+
+    def change_password(
+        self, user_id: int, current: str, new: str, keep_token: str = ""
+    ) -> None:
+        """Change one's own password and sign out every other session."""
+
+        user = self.db.get_user(user_id)
+        if user is None or not auth.verify_password(
+            current, str(user["password_hash"])
+        ):
+            raise AuthError("The current password is not correct.")
+        if hmac.compare_digest(current.encode(), new.encode()):
+            raise ServiceError("The new password must differ from the current one.")
+        try:
+            auth.check_password_policy(new, str(user["username"]))
+            password_hash = auth.hash_password(new)
+        except ValueError as exc:
+            raise ServiceError(str(exc)) from exc
+        self.db.set_password(user_id, password_hash, must_change=False)
+        self.db.delete_user_sessions(
+            user_id, keep=auth.hash_session_token(keep_token) if keep_token else ""
+        )
+
+    def mfa_begin(self, user_id: int, password: str) -> dict[str, str]:
+        """Start setting up two-step sign-in; nothing is active yet."""
+
+        user = self.db.get_user(user_id)
+        if user is None or not auth.verify_password(
+            password, str(user["password_hash"])
+        ):
+            raise AuthError("The password is not correct.")
+        if bool(user["mfa_enabled"]):
+            raise ServiceError(
+                "Two-step sign-in is already on. Turn it off first to set "
+                "it up again."
+            )
+        secret = auth.new_totp_secret()
+        self.db.set_mfa_secret(user_id, int(user["workspace_id"]), secret)
+        return {
+            "secret": secret,
+            "otpauth_uri": auth.otpauth_uri(secret, str(user["username"])),
+        }
+
+    def mfa_enable(self, user_id: int, code: str) -> list[str]:
+        """Confirm the authenticator works; returns the recovery codes once."""
+
+        user = self.db.get_user(user_id)
+        if user is None or bool(user["mfa_enabled"]) or not user["mfa_secret"]:
+            raise ServiceError("Start the setup first.")
+        counter = auth.verify_totp(self.db.get_mfa_secret(user), code)
+        if counter is None:
+            raise AuthError("That code is not valid. Check the time on your phone.")
+        codes = auth.new_recovery_codes()
+        self.db.enable_mfa(
+            user_id, counter, [auth.hash_recovery_code(c) for c in codes]
+        )
+        return codes
+
+    def mfa_disable(self, user_id: int, password: str, code: str) -> None:
+        user = self.db.get_user(user_id)
+        if user is None or not auth.verify_password(
+            password, str(user["password_hash"])
+        ):
+            raise AuthError("The password is not correct.")
+        if bool(user["mfa_enabled"]) and not self._second_factor_ok(user, code):
+            raise AuthError("That code is not valid.")
+        self.db.clear_mfa(user_id)
+
+    def account_state(self, user: dict[str, Any]) -> dict[str, Any]:
+        """What a signed-in user still has to do before working."""
+
+        policy = mfa_policy()
+        mfa_enabled = bool(user["mfa_enabled"])
+        covered = policy == "all" or (policy == "admin" and user["role"] == "admin")
+        return {
+            "mfa_enabled": mfa_enabled,
+            "must_change_password": bool(user["must_change_password"]),
+            "mfa_setup_required": covered and not mfa_enabled,
+            "recovery_codes_left": (
+                len(json.loads(user["mfa_recovery"] or "[]")) if mfa_enabled else 0
+            ),
+        }
+
+    # -- Managing other users (workspace admin) --------------------------
+
+    def _managed_user(
+        self,
+        workspace: int,
+        user_id: int,
+        *,
+        actor_id: int | None,
+        by_platform_admin: bool,
+        allow_self: bool = False,
+    ) -> dict[str, Any]:
+        user = self.db.get_user(user_id)
+
+        # A user of another workspace is reported exactly like a missing one.
+        if user is None or int(user["workspace_id"]) != workspace:
+            raise NotFoundError("User not found.")
+        if bool(user["platform_admin"]) and not by_platform_admin:
+            raise ServiceError(
+                "Only a platform administrator can change a platform administrator."
+            )
+        if not allow_self and actor_id is not None and int(user["id"]) == actor_id:
+            raise ServiceError(
+                "You cannot do this to your own account. Ask another "
+                "administrator."
+            )
+        return user
+
+    def reset_password(
+        self,
+        workspace: int,
+        user_id: int,
+        new: str,
+        *,
+        actor_id: int | None = None,
+        by_platform_admin: bool = False,
+    ) -> None:
+        """Set a temporary password; the user must replace it at sign-in."""
+
+        user = self._managed_user(
+            workspace, user_id, actor_id=actor_id, by_platform_admin=by_platform_admin
+        )
+        try:
+            auth.check_password_policy(new, str(user["username"]))
+            password_hash = auth.hash_password(new)
+        except ValueError as exc:
+            raise ServiceError(str(exc)) from exc
+        self.db.set_password(user_id, password_hash, must_change=True)
+        self.db.delete_user_sessions(user_id)
+
+    def reset_mfa(
+        self,
+        workspace: int,
+        user_id: int,
+        *,
+        actor_id: int | None = None,
+        by_platform_admin: bool = False,
+    ) -> None:
+        """Turn off two-step sign-in for a user who lost their authenticator."""
+
+        self._managed_user(
+            workspace, user_id, actor_id=actor_id, by_platform_admin=by_platform_admin
+        )
+        self.db.clear_mfa(user_id)
+        self.db.delete_user_sessions(user_id)
+
+    def set_user_role(
+        self,
+        workspace: int,
+        user_id: int,
+        role: str,
+        *,
+        actor_id: int | None = None,
+        by_platform_admin: bool = False,
+    ) -> None:
+        user = self._managed_user(
+            workspace, user_id, actor_id=actor_id, by_platform_admin=by_platform_admin
+        )
+        try:
+            parsed = auth.parse_role(role)
+        except ValueError as exc:
+            raise ServiceError(str(exc)) from exc
+        if bool(user["platform_admin"]) and parsed is not auth.Role.ADMIN:
+            raise ServiceError("A platform administrator must have the admin role.")
+        self.db.set_user_role(user_id, parsed.value)
+
+    def delete_user(
+        self,
+        workspace: int,
+        user_id: int,
+        *,
+        actor_id: int | None = None,
+        by_platform_admin: bool = False,
+    ) -> str:
+        # Never the acting account itself, so an installation with users
+        # always keeps one and cannot fall back into setup mode this way.
+        user = self._managed_user(
+            workspace, user_id, actor_id=actor_id, by_platform_admin=by_platform_admin
+        )
+        if self.db.count_users() <= 1:
+            raise ServiceError("The last account of an installation cannot be deleted.")
+        self.db.delete_user(user_id)
+        return str(user["username"])
 
     def resolve_session(self, token: str) -> dict[str, Any] | None:
         """Return the user for a valid, unexpired session token, else None."""
@@ -322,6 +621,8 @@ class AssessmentService:
         for user in users:
             user["disabled"] = bool(user["disabled"])
             user["platform_admin"] = bool(user["platform_admin"])
+            user["mfa_enabled"] = bool(user["mfa_enabled"])
+            user["must_change_password"] = bool(user["must_change_password"])
         return users
 
     def set_user_disabled(
@@ -330,20 +631,21 @@ class AssessmentService:
         user_id: int,
         disabled: bool,
         *,
+        actor_id: int | None = None,
         by_platform_admin: bool = False,
     ) -> None:
-        user = self.db.get_user(user_id)
-
-        # A user of another workspace is reported exactly like a missing one.
-        if user is None or int(user["workspace_id"]) != workspace:
-            raise NotFoundError("User not found.")
-
-        if bool(user["platform_admin"]) and not by_platform_admin:
-            raise ServiceError(
-                "Only a platform administrator can change a platform administrator."
-            )
-
+        # Re-enabling oneself cannot happen (a disabled user has no session);
+        # disabling oneself could lock the last administrator out.
+        self._managed_user(
+            workspace,
+            user_id,
+            actor_id=actor_id,
+            by_platform_admin=by_platform_admin,
+            allow_self=not disabled,
+        )
         self.db.set_user_disabled(user_id, disabled)
+        if disabled:
+            self.db.delete_user_sessions(user_id)
 
     def audit(
         self,
@@ -410,8 +712,19 @@ class AssessmentService:
 
         if self.db.count_running_assessments(workspace):
             raise ServiceError(
-                "An assessment is still running in this workspace. Wait for "
-                "it to finish, then delete the workspace."
+                "An assessment is still running in this workspace. Cancel it "
+                "or wait for it to finish, then delete the workspace."
+            )
+
+        # With no account left the installation would fall back to setup
+        # mode, open to whoever reaches it.
+        if self.db.count_users() and not self.db.count_platform_admins_outside(
+            workspace
+        ):
+            raise ServiceError(
+                "Every platform administrator's account is in this "
+                "workspace. Create a platform administrator in another "
+                "workspace first."
             )
 
         return self.db.delete_workspace(workspace)
@@ -539,7 +852,7 @@ class AssessmentService:
             "credential_env_hosts": {
                 name: list(hosts) for name, hosts in sorted(assigned.items()) if hosts
             },
-            "max_requests_limit": 500,
+            "max_requests_limit": MAX_REQUEST_BUDGET,
             "encryption_enabled": self.db.encryption_enabled,
             "vault_secrets": [
                 {"name": row["name"], "hosts": row["hosts"].split("|")}
@@ -709,8 +1022,10 @@ class AssessmentService:
         if timeout <= 0 or timeout > 300:
             raise ServiceError("Timeout must be between 1 and 300 seconds.")
 
-        if max_requests <= 0 or max_requests > 500:
-            raise ServiceError("Request budget must be between 1 and 500.")
+        if max_requests <= 0 or max_requests > MAX_REQUEST_BUDGET:
+            raise ServiceError(
+                f"Request budget must be between 1 and {MAX_REQUEST_BUDGET}."
+            )
 
         if allow_private_network and not _private_targets_allowed():
             raise ServiceError(
@@ -827,6 +1142,7 @@ class AssessmentService:
         timeout: float | None = None,
         allow_network: bool = False,
         secure_variant: bool = False,
+        started_by: str = "",
     ) -> dict[str, Any]:
         if modules:
             unknown = [name for name in modules if name not in MODULES]
@@ -869,6 +1185,7 @@ class AssessmentService:
                 profile=profile,
                 mode="mock",
                 known_secrets=(),
+                started_by=started_by,
             )
             record = self.db.get_assessment(workspace, assessment_id)
             assert record is not None
@@ -895,8 +1212,12 @@ class AssessmentService:
                 "must set allow_network."
             )
 
+        # A run ends when its requests are used up or, whatever the target
+        # does, when its time is.
+        minutes = _int_env("NULLTRACE_MAX_RUN_MINUTES", 180)
         budget = RequestBudget(
-            max_requests=max_requests or int(row["max_requests"])
+            max_requests=max_requests or int(row["max_requests"]),
+            max_seconds=minutes * 60 if minutes else None,
         )
 
         adapter: HttpTargetAdapter
@@ -959,16 +1280,34 @@ class AssessmentService:
 
         known_secrets = adapter.secret_values()
 
-        self.db.create_assessment(
-            workspace,
-            assessment_id,
-            target_ref=f"target:{numeric_id}",
-            target_name=adapter.target_name,
-            mode="api",
-            profile=profile if not modules else "custom",
-            modules=modules or PROFILES.get(profile, []),
-            status="running",
-        )
+        # One workspace must not be able to occupy the server, and the
+        # server must not start more runs than it can carry.
+        per_workspace = _int_env("NULLTRACE_MAX_RUNNING_PER_WORKSPACE", 2)
+        overall = _int_env("NULLTRACE_MAX_RUNNING", 6)
+        with self._start_lock:
+            if per_workspace and (
+                self.db.count_running_assessments(workspace) >= per_workspace
+            ):
+                raise BusyError(
+                    f"This workspace already has {per_workspace} assessment(s) "
+                    "running. Wait for one to finish."
+                )
+            if overall and self.db.count_all_running_assessments() >= overall:
+                raise BusyError(
+                    "The server is running as many assessments as it is set "
+                    "up for. Try again in a few minutes."
+                )
+            self.db.create_assessment(
+                workspace,
+                assessment_id,
+                target_ref=f"target:{numeric_id}",
+                target_name=adapter.target_name,
+                mode="api",
+                profile=profile if not modules else "custom",
+                modules=modules or PROFILES.get(profile, []),
+                status="running",
+            )
+            self._running[assessment_id] = budget
 
         thread = threading.Thread(
             target=self._execute,
@@ -981,6 +1320,7 @@ class AssessmentService:
                 "profile": profile,
                 "mode": "api",
                 "known_secrets": known_secrets,
+                "started_by": started_by,
             },
             daemon=True,
         )
@@ -1002,6 +1342,7 @@ class AssessmentService:
         profile: str,
         mode: str,
         known_secrets: tuple[str, ...],
+        started_by: str = "",
     ) -> None:
         try:
             report = run_assessment(
@@ -1014,6 +1355,7 @@ class AssessmentService:
                 assessment_id=assessment_id,
             )
         except Exception as exc:  # noqa: BLE001 - persisted, never raised to API
+            self._running.pop(assessment_id, None)
             self.db.finish_assessment(
                 assessment_id,
                 status="failed",
@@ -1022,13 +1364,116 @@ class AssessmentService:
             )
             return
 
-        data = report.to_dict()
-        self.db.finish_assessment(
-            assessment_id,
-            status=report.assessment_status,
-            report=data,
-        )
-        self.db.insert_findings(workspace, assessment_id, data["findings"])
+        try:
+            if request_budget is not None and request_budget.cancelled:
+                report.assessment_status = "cancelled"
+            if started_by:
+                # Who asked for this run: a report is read by people who
+                # were not there.
+                report.config["started_by"] = started_by
+            data = report.to_dict()
+            self.db.finish_assessment(
+                assessment_id,
+                status=report.assessment_status,
+                report=data,
+                error=report.notes[-1] if report.assessment_status == "failed" else "",
+            )
+            self.db.insert_findings(workspace, assessment_id, data["findings"])
+        except Exception as exc:  # noqa: BLE001 - a run must never stay "running"
+            self.db.finish_assessment(
+                assessment_id,
+                status="failed",
+                report=None,
+                error=redact_text(
+                    f"The result could not be stored: {type(exc).__name__}: {exc}",
+                    known_secrets,
+                ),
+            )
+        finally:
+            self._running.pop(assessment_id, None)
+
+    def estimate_assessment(
+        self,
+        workspace: int,
+        target_id: str,
+        profile: str = "standard",
+        modules: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """The request budget with which no check of this run is skipped.
+
+        Worked out against an offline stand-in for the target: nothing is
+        sent, and no credential is read.
+        """
+
+        if modules:
+            unknown = [name for name in modules if name not in MODULES]
+            if unknown:
+                raise ServiceError(
+                    f"Unknown assessment module(s): {', '.join(sorted(unknown))}."
+                )
+        elif profile not in PROFILES:
+            raise ServiceError(f"Unknown profile '{profile}'.")
+
+        if get_definition(target_id) is not None:
+            # A built-in synthetic target runs offline, without a budget.
+            return {"requests": None}
+
+        try:
+            row = self.db.get_target(workspace, int(target_id))
+        except ValueError as exc:
+            raise NotFoundError("Target not found.") from exc
+
+        if row is None:
+            raise NotFoundError("Target not found.")
+
+        adapter: HttpTargetAdapter
+
+        try:
+            if row.get("config_json"):
+                adapter = build_adapter(
+                    parse_target_config(json.loads(row["config_json"]))
+                )
+            else:
+                adapter = OpenAICompatibleAdapter(
+                    model=str(row["model"]),
+                    base_url=str(row["base_url"]),
+                    api_key_env=None,
+                )
+        except EncryptionError as exc:
+            raise ServiceError(str(exc)) from exc
+        except (TargetConfigError, ValueError) as exc:
+            raise ServiceError(f"Target definition rejected: {exc}") from exc
+
+        return {"requests": estimate_requests(adapter, modules or None, profile)}
+
+    def cancel_assessment(
+        self, workspace: int, assessment_id: str, actor: str
+    ) -> dict[str, Any]:
+        """Stop a running assessment. What it found so far is kept."""
+
+        record = self.db.get_assessment(workspace, assessment_id)
+
+        if record is None:
+            raise NotFoundError("Assessment not found.")
+
+        if record["status"] != "running":
+            raise ServiceError("This assessment is not running.")
+
+        budget = self._running.get(assessment_id)
+
+        if budget is not None:
+            # No further request is sent; the run closes itself with the
+            # results it has, within one request timeout.
+            budget.cancel(f"The assessment was cancelled by {actor}.")
+        else:
+            self.db.finish_assessment(
+                assessment_id,
+                status="cancelled",
+                report=None,
+                error=f"Cancelled by {actor}.",
+            )
+
+        return {"id": assessment_id, "cancelling": budget is not None}
 
     def delete_assessments(self, workspace: int, ids: list[str]) -> dict[str, Any]:
         """Delete assessments (and, via cascade, their findings).
@@ -1208,7 +1653,20 @@ class AssessmentService:
                 f"{assessment_id}.md",
             )
 
-        raise ServiceError("Report format must be 'json' or 'markdown'.")
+        if output_format == "html":
+            return (to_html(report), "text/html", f"{assessment_id}.html")
+
+        if output_format == "sarif":
+            return (
+                to_sarif_json(report),
+                "application/sarif+json",
+                f"{assessment_id}.sarif",
+            )
+
+        if output_format == "junit":
+            return (to_junit(report), "application/xml", f"{assessment_id}.junit.xml")
+
+        raise ServiceError("Report format must be json, markdown, html, sarif or junit.")
 
     # ------------------------------------------------------------------
     # Dashboard

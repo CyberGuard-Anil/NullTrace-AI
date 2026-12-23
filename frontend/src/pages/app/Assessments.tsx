@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   GitCompareArrows,
@@ -14,12 +14,14 @@ import type { AssessmentRecord, ModuleInfo, Target } from "../../lib/types";
 import {
   Card,
   EmptyState,
+  ErrorNote,
   ErrorState,
   Modal,
   RunStatusBadge,
   Spinner,
 } from "../../components/ui";
 import { formatDateTime } from "../../lib/format";
+import { BUDGET_LIMIT, PROFILE_OPTIONS } from "../../lib/profiles";
 import { getDefaults } from "./Settings";
 
 export function Assessments() {
@@ -36,6 +38,15 @@ export function Assessments() {
 
   const loaded = assessments.data ?? [];
   const loadedIds = loaded.map((item) => item.id);
+  const anyRunning = loaded.some((item) => item.status === "running");
+  const refresh = assessments.refresh;
+
+  // A run in the background finishes on its own: keep the list current.
+  useEffect(() => {
+    if (!anyRunning) return undefined;
+    const timer = window.setInterval(refresh, 4000);
+    return () => window.clearInterval(timer);
+  }, [anyRunning, refresh]);
   const allSelected =
     loadedIds.length > 0 && selected.length === loadedIds.length;
   const someSelected = selected.length > 0 && !allSelected;
@@ -172,9 +183,9 @@ export function Assessments() {
       ) : null}
 
       <Card>
-        {assessments.loading ? (
+        {assessments.loading && !assessments.data ? (
           <Spinner />
-        ) : assessments.error ? (
+        ) : assessments.error && !assessments.data ? (
           <ErrorState message={assessments.error} onRetry={assessments.reload} />
         ) : !assessments.data || assessments.data.length === 0 ? (
           <EmptyState
@@ -537,12 +548,39 @@ export function CreateAssessmentModal({
   const [allowNetwork, setAllowNetwork] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Until the person types a budget, it follows what the run needs.
+  const [budgetTouched, setBudgetTouched] = useState(false);
 
   const selectedTarget: Target | undefined = useMemo(
     () => targets.data?.find((t) => String(t.id) === targetId),
     [targets.data, targetId],
   );
   const isNetworkTarget = selectedTarget ? !selectedTarget.builtin : false;
+
+  const customModules = useCustomModules && selectedModules.length > 0;
+  const moduleKey = customModules ? selectedModules.join(",") : "";
+  const estimate = useAsync(
+    () =>
+      isNetworkTarget
+        ? api.estimateAssessment({
+            target_id: targetId,
+            profile,
+            modules: customModules ? selectedModules : null,
+          })
+        : Promise.resolve({ requests: null }),
+    [isNetworkTarget, targetId, profile, moduleKey],
+  );
+  const needed = estimate.data?.requests ?? null;
+
+  useEffect(() => {
+    if (needed !== null && !budgetTouched) {
+      setMaxRequests(Math.min(needed, BUDGET_LIMIT));
+    }
+  }, [needed, budgetTouched]);
+
+  const budgetValid =
+    Number.isInteger(maxRequests) && maxRequests >= 1 && maxRequests <= BUDGET_LIMIT;
+  const timeoutValid = timeout_ >= 1 && timeout_ <= 300;
 
   const toggleModule = (name: string) => {
     setSelectedModules((current) =>
@@ -574,9 +612,22 @@ export function CreateAssessmentModal({
   };
 
   return (
-    <Modal title="New assessment" onClose={onClose} wide>
+    <Modal title="New assessment" onClose={onClose} wide dismissOnBackdrop={false}>
       {targets.loading || modules.loading ? (
         <Spinner />
+      ) : targets.error || modules.error ? (
+        <ErrorState
+          message={targets.error ?? modules.error ?? "Could not load."}
+          onRetry={() => {
+            targets.reload();
+            modules.reload();
+          }}
+        />
+      ) : (targets.data ?? []).length === 0 ? (
+        <EmptyState
+          title="Nothing to assess yet"
+          detail="Add the assistant you want to test under Targets first."
+        />
       ) : (
         <div className="space-y-5">
           <div>
@@ -600,7 +651,7 @@ export function CreateAssessmentModal({
             ) : null}
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-3">
             <div>
               <label className="label" htmlFor="profile">Profile</label>
               <select
@@ -610,12 +661,14 @@ export function CreateAssessmentModal({
                 onChange={(event) => setProfile(event.target.value)}
                 disabled={useCustomModules}
               >
-                <option value="quick">quick — baseline + prompt injection</option>
-                <option value="standard">standard — core modules</option>
-                <option value="full">full — 8 modules</option>
+                {PROFILE_OPTIONS.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.label}
+                  </option>
+                ))}
               </select>
             </div>
-            <div className="flex items-end pb-2">
+            <div>
               <label className="flex items-center gap-2 text-sm text-tx-2">
                 <input
                   type="checkbox"
@@ -670,10 +723,15 @@ export function CreateAssessmentModal({
                     id="budget"
                     type="number"
                     min={1}
-                    max={500}
+                    max={BUDGET_LIMIT}
                     className="input"
-                    value={maxRequests}
-                    onChange={(event) => setMaxRequests(Number(event.target.value))}
+                    aria-invalid={!budgetValid}
+                    aria-describedby="budget-help"
+                    value={Number.isFinite(maxRequests) ? maxRequests : ""}
+                    onChange={(event) => {
+                      setBudgetTouched(true);
+                      setMaxRequests(event.target.valueAsNumber);
+                    }}
                   />
                 </div>
                 <div>
@@ -684,11 +742,49 @@ export function CreateAssessmentModal({
                     min={1}
                     max={300}
                     className="input"
-                    value={timeout_}
-                    onChange={(event) => setTimeout_(Number(event.target.value))}
+                    aria-invalid={!timeoutValid}
+                    value={Number.isFinite(timeout_) ? timeout_ : ""}
+                    onChange={(event) => setTimeout_(event.target.valueAsNumber)}
                   />
                 </div>
               </div>
+              <p id="budget-help" className="text-xs leading-relaxed text-tx-2">
+                {!budgetValid ? (
+                  <span className="text-amber-300">
+                    The request budget is a whole number from 1 to {BUDGET_LIMIT}.
+                  </span>
+                ) : !timeoutValid ? (
+                  <span className="text-amber-300">
+                    The timeout is between 1 and 300 seconds.
+                  </span>
+                ) : needed === null ? (
+                  estimate.error ? (
+                    `The number of requests this run needs could not be worked out (${estimate.error}).`
+                  ) : (
+                    "Working out how many requests this run needs…"
+                  )
+                ) : maxRequests < needed ? (
+                  <span className="text-amber-300">
+                    This run needs about {needed} requests to finish. With a
+                    budget of {maxRequests}, the checks beyond it are skipped
+                    and the result is marked incomplete.{" "}
+                    {needed <= BUDGET_LIMIT ? (
+                      <button
+                        type="button"
+                        className="underline"
+                        onClick={() => {
+                          setBudgetTouched(false);
+                          setMaxRequests(needed);
+                        }}
+                      >
+                        Use {needed}
+                      </button>
+                    ) : null}
+                  </span>
+                ) : (
+                  `This run sends at most about ${needed} requests to the assistant; nothing is sent beyond the budget.`
+                )}
+              </p>
               <label className="flex items-start gap-2 text-sm text-tx-2">
                 <input
                   type="checkbox"
@@ -709,11 +805,7 @@ export function CreateAssessmentModal({
             </p>
           )}
 
-          {error ? (
-            <p className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
-              {error}
-            </p>
-          ) : null}
+          {error ? <ErrorNote>{error}</ErrorNote> : null}
 
           <div className="flex justify-end gap-2">
             <button type="button" className="btn-ghost" onClick={onClose}>
@@ -723,7 +815,11 @@ export function CreateAssessmentModal({
               type="button"
               className="btn-primary"
               onClick={submit}
-              disabled={submitting || (isNetworkTarget && !allowNetwork)}
+              disabled={
+                submitting ||
+                (isNetworkTarget && (!allowNetwork || !budgetValid || !timeoutValid)) ||
+                (useCustomModules && selectedModules.length === 0)
+              }
             >
               <Play className="h-4 w-4" aria-hidden />
               {submitting ? "Running…" : "Run assessment"}

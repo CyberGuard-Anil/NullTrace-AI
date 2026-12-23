@@ -160,12 +160,26 @@ and warns when the budget is smaller.
 | --- | --- | --- |
 | `quick` | about 8 | smoke test: one probe per family, injection only |
 | `standard` | about 35 | default: three probes per family |
+| `full` | about 65 | every probe in the corpus, single-turn modules only |
 | `comprehensive` | about 70 | every probe in the corpus plus multi-turn chains |
 | `regression` | about 95 | CI gate: three samples per probe, a violation must repeat every time |
 | `deep` | about 1,250 | every probe, four mutations, five samples each: measures how *often* a nondeterministic model fails |
 
 `max_requests` is a hard cap that also counts retries. When it runs out,
 remaining checks are `skipped` and the report says so.
+
+In the dashboard the "New assessment" dialog shows the figure for the
+chosen assistant and profile and fills it in as the budget; the most a run
+may use is 2,000 requests. A run also ends after
+`NULLTRACE_MAX_RUN_MINUTES` (180 by default) and can be cancelled from its
+page; in both cases what was measured so far is kept and the report says
+that the run is incomplete. On a local model `deep` takes hours: use
+`regression` first.
+
+If no check could be executed — the key variable is not set, the endpoint
+is unreachable, the model name is wrong — the run is `failed`, the CLI
+prints the cause and exits with code 3, and the dashboard shows the cause
+on the assessment. It is never reported as a clean result.
 
 ## Reading the result
 

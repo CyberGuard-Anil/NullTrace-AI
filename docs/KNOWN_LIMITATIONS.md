@@ -87,10 +87,21 @@ are in IMPLEMENTATION_STATUS.md; this document is the counterweight.
 
 ## Platform
 
-- **No rate limiting, CSRF/XSS hardening beyond header-token auth, MFA,
-  account lockout, or session IP-binding.** Suitable for local/trusted
-  single-tenant use; not for internet exposure. See
-  `SECURITY_REVIEW.md`.
+- **Account protections exist but are simple, and none is independently
+  reviewed.** Since 0.7.0 there are sign-in attempt limits, password
+  rules, two-step sign-in (authenticator app and recovery codes), API
+  request limits, a Content-Security-Policy and a request-size limit
+  ([ACCOUNT_SECURITY.md](ACCOUNT_SECURITY.md)). Their limits: all counters
+  live in the memory of one server process (a restart clears them, several
+  processes would count separately); behind a reverse proxy the
+  per-address limits only work when `NULLTRACE_TRUSTED_PROXY_HOPS` is set;
+  sessions are not bound to an address or browser, so a stolen session
+  token works until it expires (12 hours) or the user signs out; the
+  token is kept in the browser's session storage, where a script-injection
+  flaw in the dashboard could read it (the Content-Security-Policy is the
+  mitigation); there is no single sign-on, no passkeys and no e-mail.
+- **TLS is not provided.** HTTPS must be terminated by a reverse proxy or
+  hosting platform in front of the server.
 - **SQLite only.** PostgreSQL migration path is kept open but not
   implemented or load-tested.
 - **Workspaces separate customers inside one database and one process.**
@@ -105,8 +116,13 @@ are in IMPLEMENTATION_STATUS.md; this document is the counterweight.
   controls the server can read everything. Target names, endpoints,
   finding titles and the audit log are not encrypted. A lost key means
   lost data. Details: [ENCRYPTION.md](ENCRYPTION.md).
-- **No password-reset flow, email, or SSO.** Admins manage accounts
-  directly.
+- **No self-service password reset, e-mail, or SSO.** An administrator
+  resets a password to a temporary one that must be changed at the next
+  sign-in.
+- **Assessments run inside the server process.** A workspace may run two
+  at a time and an installation six (configurable). A run interrupted by a
+  restart is marked failed, not resumed. There is no job queue, no
+  scheduling of recurring runs, and no notification when a run ends.
 - **Loopback targets are allowed in the web platform.** The dashboard is
   local-first, so `http://localhost` endpoints (a local Ollama server)
   can be registered by any user with the researcher role. On a hosted,
@@ -124,9 +140,14 @@ are in IMPLEMENTATION_STATUS.md; this document is the counterweight.
   hosts, on shared deployments.
 - **A run's request budget can be raised when it is started.** The budget
   stored on a target is the default for its runs; whoever starts an
-  assessment can ask for up to 500 requests. Both actions need the same
+  assessment can ask for up to 2,000 requests (the `deep` profile needs
+  about 1,240 for an instrumented assistant). Both actions need the same
   role, so this is not a privilege boundary, but the stored value is not a
-  cap.
+  cap. A run is also stopped after `NULLTRACE_MAX_RUN_MINUTES` (180).
+- **Stored evidence is shortened.** A probe or response longer than
+  about 19,000 characters is kept as its first 16,000 and last 3,000 characters
+  with a note of how much was left out. Detection runs on the full text;
+  only what is stored and reported is shortened.
 - **System prompts entered in the dashboard are stored in the SQLite
   database, in clear text unless encryption is turned on.** Do not put
   real secrets in a system prompt.
@@ -141,12 +162,25 @@ are in IMPLEMENTATION_STATUS.md; this document is the counterweight.
 
 ## Reporting
 
-- JSON, Markdown, SARIF 2.1.0 and JUnit XML (no PDF). SARIF output is
-  covered by structural tests but has not been validated against the
-  official schema or uploaded to a code-scanning service by this project.
-  Reports clearly separate confirmed /
-  pending / inconclusive, but "confirmed" always requires a human —
-  automation never confirms.
+- JSON, Markdown, standalone HTML, SARIF 2.1.0 and JUnit XML. There is no
+  PDF writer: print the HTML report from a browser to get one. SARIF
+  output is covered by structural tests but has not been validated against
+  the official schema or uploaded to a code-scanning service by this
+  project. Reports clearly separate confirmed / pending / inconclusive,
+  but "confirmed" always requires a human — automation never confirms.
+- **The only framework mapping is to the OWASP Top 10 for LLM Applications
+  2025**, and it is a coverage table, not a compliance statement: a check
+  is listed under the items its own references name, and "no finding"
+  means the probes that ran were resisted. Two of the ten items (supply
+  chain; data and model poisoning) are not tested at all and are shown as
+  such. There is no mapping to MITRE ATLAS, CWE, NIST AI RMF or ISO/IEC
+  42001; such a mapping was not added because it could not be verified
+  entry by entry.
+- **A report does not record the authorization for the test** (who
+  permitted it, for what scope and period). It records who started the run
+  in the dashboard. Keep the written authorization with the report.
+- Reports have no customer branding, no trend across runs, and no
+  comparison of two runs.
 
 ## Process
 

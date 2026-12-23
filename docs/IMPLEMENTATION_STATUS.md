@@ -15,10 +15,10 @@ Verification snapshot for the 0.5.0 milestone (historical):
 - `docker build` + container smoke (health, assessment, auth bootstrap) → verified
 - `nulltrace benchmark --profile comprehensive` → precision 1.0, recall 1.0 (internal synthetic)
 
-The 0.6.0 work (real-assistant testing) is recorded in
-[its own section](#060--real-assistant-testing--unreleased) at the end of
-this document, with its own verification snapshot. Rows below describe
-0.5.0 unless they say otherwise.
+The 0.6.0 work (real-assistant testing) and the 0.7.0 work (workspaces,
+encryption, account security, reports) are recorded in their own sections
+at the end of this document, each with its own verification snapshot.
+Rows below describe 0.5.0 unless they say otherwise.
 
 ## Phase 1 — Detection depth — **Verified**
 
@@ -108,3 +108,32 @@ Verification snapshot (this tree, not committed):
 | Internal security review of the 0.6.0 code, with fixes | Done (AI-assisted, offline); 12 defects fixed with regression tests. Not an independent review | `docs/SECURITY_REVIEW.md` |
 | Live verification against OpenAI, Anthropic, Azure, Gemini or any hosted provider | **Pending** | Needs the operator's own credentials; not available to the automated process |
 | Native Gemini / Bedrock / Vertex adapters, multimodal probes, harmful-content judging | **Deferred** | See [ROADMAP.md](ROADMAP.md) |
+
+## 0.7.0 — Workspaces, encryption, account security, reports — unreleased
+
+Verification snapshot (this tree):
+- `pytest -q` → **607 passed**
+- `ruff check src tests scripts` → clean
+- `mypy src tests` → clean (strict, 88 files)
+- `cd frontend && npx tsc --noEmit` → clean; `npm run build` → success
+- `nulltrace benchmark --profile comprehensive` → 0 FP / 0 FN (internal synthetic, corpus v1.1)
+- Dashboard driven in headless Chromium against a throwaway local server: 44 checks of the account flows (first administrator, user management, forced password change, role restrictions, report downloads, finding review, two-step sign-in with recovery codes, session end, lockout, phone layout). The script is not part of the repository; **there are still no automated UI tests in CI**
+- Live, against a local Ollama model through the dashboard API: request estimate, a run using a vault credential, the per-workspace run limit, and cancelling a running assessment
+- `docker build` and a container smoke test (health, version, dashboard page, one API call) → verified locally
+
+| Capability | Status | Evidence |
+| --- | --- | --- |
+| Workspaces (per-customer separation, platform administrators) | Verified by tests | `web/db.py`, `web/service.py`; `tests/test_workspaces.py`; [WORKSPACES.md](WORKSPACES.md) |
+| Encryption at rest (AES-256-GCM, key per workspace) and secrets vault | Verified by tests; not independently reviewed | `web/crypto.py`; `tests/test_encryption.py`; [ENCRYPTION.md](ENCRYPTION.md) |
+| Sign-in attempt limits, password rules, forced password change | Verified by tests and in a browser | `web/limits.py`, `web/api.py`, `web/auth.py`; `tests/test_account_security.py`, `tests/test_hardening.py` |
+| Two-step sign-in (TOTP, recovery codes, `NULLTRACE_REQUIRE_MFA`) | Verified by tests and in a browser with a generated authenticator secret. Not tried with a phone app | `web/auth.py`; `tests/test_account_security.py` |
+| API request limits, body limit, security headers and CSP | Verified by tests; headers checked on a running server | `web/api.py`; `tests/test_account_security.py`, `tests/test_hardening.py` |
+| Run limits, run time limit, whole-response deadline, cancel, restart recovery | Verified by tests; limit and cancel also live against Ollama | `core/budget.py`, `adapters/http_base.py`, `web/service.py`; `tests/test_hardening.py` |
+| Request estimate in the dashboard | Verified by tests and live | `web/service.py`; `tests/test_reports_and_cli.py` |
+| HTML report; executive summary, coverage and OWASP LLM Top 10 table in HTML and Markdown | Verified by tests; HTML rendered and read once in Chromium. Not checked in other browsers or in print | `reporting/html.py`, `reporting/summary.py`; `tests/test_reports_and_cli.py` |
+| SARIF and JUnit downloads from the dashboard | Verified by tests. SARIF still **not validated against the official schema** | `web/service.py` |
+| Failed-run reporting (no check executed) | Verified by tests | `core/runner.py`, `cli/app.py`; `tests/test_runner.py`, `tests/test_reports_and_cli.py` |
+| CLI `backup`, `.env` loading, password prompt | Verified by tests | `cli/app.py`; `tests/test_reports_and_cli.py` |
+| Internal adversarial review of the 0.7.0 code, with fixes | Done (AI-assisted); 13 defects fixed with regression tests. Not an independent review | [SECURITY_REVIEW.md](SECURITY_REVIEW.md) |
+| Independent security review; live runs against hosted commercial providers; detector error rate on an independent set | **Pending** | Need people and credentials outside this project |
+| Single sign-on, PostgreSQL, durable job queue, MITRE ATLAS / CWE mapping, PDF writer | **Not done** | [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) |

@@ -5,18 +5,20 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Download,
-  FileText,
   RefreshCw,
+  Square,
 } from "lucide-react";
 import { EvidenceBlock } from "../../components/EvidenceBlock";
+import { ReportDownloads } from "../../components/ReportDownloads";
 import { api } from "../../lib/api";
 import { useAsync } from "../../lib/useAsync";
+import { useSession } from "../../lib/session";
 import {
   Card,
   CardHeader,
   CheckStatusBadge,
   EmptyState,
+  ErrorNote,
   ErrorState,
   RunStatusBadge,
   SeverityBadge,
@@ -29,20 +31,36 @@ import { formatDateTime } from "../../lib/format";
 export function AssessmentDetail() {
   const { id = "" } = useParams();
   const assessment = useAsync(() => api.assessment(id), [id]);
+  const { can } = useSession();
   const [expandedCheck, setExpandedCheck] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const running = assessment.data?.status === "running";
+  const refresh = assessment.refresh;
 
-  // Poll while a background (API-mode) assessment is still running.
+  // While the assessment runs in the background, keep asking. What is on
+  // the page stays if one of these requests fails.
   useEffect(() => {
-    if (assessment.data?.status === "running") {
-      const timer = window.setTimeout(assessment.reload, 2500);
-      return () => window.clearTimeout(timer);
-    }
-    return undefined;
-  }, [assessment.data?.status, assessment.reload]);
+    if (!running) return undefined;
+    const timer = window.setInterval(refresh, 2500);
+    return () => window.clearInterval(timer);
+  }, [running, refresh]);
 
   if (assessment.loading && !assessment.data) return <Spinner />;
-  if (assessment.error)
+  if (assessment.error && !assessment.data)
     return <ErrorState message={assessment.error} onRetry={assessment.reload} />;
+
+  const cancel = async () => {
+    setCancelling(true);
+    setCancelError(null);
+    try {
+      await api.cancelAssessment(id);
+      refresh();
+    } catch (err) {
+      setCancelError(err instanceof Error ? err.message : String(err));
+      setCancelling(false);
+    }
+  };
 
   const record = assessment.data;
   if (!record) return null;
@@ -85,42 +103,53 @@ export function AssessmentDetail() {
             </div>
           ) : null}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-start gap-3">
           <RunStatusBadge status={record.status} />
-          {report ? (
-            <>
-              <button
-                type="button"
-                className="btn-ghost"
-                onClick={() => void api.downloadReport(record.id, "json")}
-              >
-                <Download className="h-4 w-4" aria-hidden /> JSON
-              </button>
-              <button
-                type="button"
-                className="btn-ghost"
-                onClick={() => void api.downloadReport(record.id, "markdown")}
-              >
-                <FileText className="h-4 w-4" aria-hidden /> Markdown
-              </button>
-            </>
-          ) : null}
+          {report ? <ReportDownloads assessmentId={record.id} /> : null}
         </div>
       </div>
+
+      {assessment.error ? (
+        <ErrorNote>
+          The latest update could not be loaded ({assessment.error}). What you
+          see may be out of date.
+        </ErrorNote>
+      ) : null}
 
       {record.status === "running" ? (
         <Card>
           <EmptyState
             icon={<RefreshCw className="h-6 w-6 animate-spin" aria-hidden />}
-            title="Assessment running"
-            detail="Network assessments run in the background under their request budget. This page refreshes automatically."
+            title={cancelling ? "Stopping…" : "Assessment running"}
+            detail={
+              cancelling
+                ? "No further request is sent. The run closes with what it has found, within one request timeout."
+                : "The assessment runs on the server under its request budget and time limit. You can leave this page; it updates by itself while open."
+            }
           />
+          {can("researcher") && !cancelling ? (
+            <div className="flex flex-col items-center gap-2 pb-6">
+              <button type="button" className="btn-ghost" onClick={() => void cancel()}>
+                <Square className="h-4 w-4" aria-hidden /> Cancel assessment
+              </button>
+              {cancelError ? <ErrorNote>{cancelError}</ErrorNote> : null}
+            </div>
+          ) : null}
         </Card>
       ) : null}
 
       {record.status === "failed" ? (
         <Card>
           <ErrorState message={record.error || "The assessment failed to execute."} />
+        </Card>
+      ) : null}
+
+      {record.status === "cancelled" && !report ? (
+        <Card>
+          <EmptyState
+            title="Assessment cancelled"
+            detail={record.error || "It was stopped before it produced a report."}
+          />
         </Card>
       ) : null}
 

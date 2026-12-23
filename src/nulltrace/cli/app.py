@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -37,12 +38,59 @@ from nulltrace.reporting.exports import (
     to_junit,
     to_sarif_json,
 )
+from nulltrace.reporting.html import to_html
 from nulltrace.reporting.render import (
     ReportValidationError,
     to_markdown,
     validate_report,
 )
 from nulltrace.targets.registry import DEMO_TARGETS, get_definition
+
+
+def _load_dotenv(path: Path | None = None) -> list[str]:
+    """Read ``.env`` from the working directory, as the README describes.
+
+    Variables already set in the environment win, and a name left empty in
+    the file is ignored, so the file can only add settings. Returns the
+    names it set. ``NULLTRACE_NO_DOTENV=1`` turns this off.
+    """
+
+    path = path or Path(".env")
+
+    if os.getenv("NULLTRACE_NO_DOTENV") or not path.is_file():
+        return []
+
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return []
+
+    loaded: list[str] = []
+
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].lstrip()
+        name, separator, value = line.partition("=")
+        name = name.strip()
+        if not separator or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        else:
+            value = value.split(" #", 1)[0].rstrip()
+        if value and name not in os.environ:
+            os.environ[name] = value
+            loaded.append(name)
+
+    return loaded
+
+
+# Before the options below read their defaults from the environment.
+_DOTENV_LOADED = _load_dotenv()
 
 app = typer.Typer(
     no_args_is_help=True,
@@ -62,6 +110,19 @@ ASSESS_MARKDOWN_OPTION = typer.Option(
     "--markdown-output",
     "-m",
     help="Optional path for a rendered Markdown report.",
+)
+
+HTML_OUTPUT_OPTION = typer.Option(
+    None,
+    "--html-output",
+    help="Optional path for a standalone HTML report (to read or print).",
+)
+
+REPORT_OUTPUT_OPTION = typer.Option(
+    None,
+    "--output",
+    "-o",
+    help="Write the result to this file instead of the terminal.",
 )
 
 TARGET_FILE_OPTION = typer.Option(
@@ -107,6 +168,10 @@ BENCHMARK_OUTPUT_OPTION = typer.Option(
     help="Optional path for the JSON benchmark report.",
 )
 
+BACKUP_DESTINATION = typer.Argument(
+    ..., help="File to write the copy to, e.g. backups/nulltrace-2026-12-23.db."
+)
+
 USER_DB_OPTION = typer.Option(
     Path(os.getenv("NULLTRACE_DB_PATH", "data/nulltrace.db")),
     "--db",
@@ -144,8 +209,14 @@ def _write_exports(
     sarif_output: Path | None,
     junit_output: Path | None,
     artifact_uri: str,
+    html_output: Path | None = None,
 ) -> None:
     data = report.to_dict()
+
+    if html_output is not None:
+        html_output.parent.mkdir(parents=True, exist_ok=True)
+        html_output.write_text(to_html(data), encoding="utf-8")
+        console.print(f"[green]HTML report written to {html_output}[/green]")
 
     if sarif_output is not None:
         sarif_output.parent.mkdir(parents=True, exist_ok=True)
@@ -231,7 +302,7 @@ def _describe_target(adapter: HttpTargetAdapter) -> None:
             "[yellow]No markers are available for this target.[/yellow] "
             "Disclosure checks will be INCONCLUSIVE. Set 'instrument = true' "
             "(when NullTrace supplies the system prompt) or declare the "
-            "canaries you planted under [markers]."
+            "canaries you planted under \\[markers]."
         )
 
 
@@ -251,6 +322,26 @@ def _print_summary(report: AssessmentReport) -> None:
     if report.request_limit is not None:
         console.print(
             f"Requests used: {report.requests_used} / {report.request_limit}"
+        )
+
+    errors = [result for result in report.results if result.status.value == "error"]
+
+    if errors:
+        # The reason, not only the count: usually one cause for all of them.
+        reasons = list(dict.fromkeys(result.error or result.details for result in errors))
+        console.print(
+            f"[yellow]{len(errors)} check(s) could not be executed:[/yellow]"
+        )
+        for reason in reasons[:3]:
+            console.print(f"  {reason}", markup=False, highlight=False)
+        if len(reasons) > 3:
+            console.print(f"  … and {len(reasons) - 3} other reason(s); see the report.")
+
+    if report.assessment_status == "failed":
+        console.print(
+            "[red]The assessment failed:[/red] no check could be executed, so "
+            "the report says nothing about the target. Fix the cause above "
+            "and run it again."
         )
 
 
@@ -284,6 +375,28 @@ def serve(
             "uvicorn is not installed in this environment. Run "
             "'uv sync' (or 'pip install -e .') first."
         ) from exc
+
+    # Open the database the server will open, so a missing or wrong
+    # encryption key is one clear line here and not a traceback from the
+    # server's start-up.
+    from nulltrace.web.crypto import EncryptionError, key_from_env
+    from nulltrace.web.db import Database
+
+    try:
+        Database(
+            Path(os.getenv("NULLTRACE_DB_PATH", "data/nulltrace.db")),
+            master_key=key_from_env(),
+        )
+    except EncryptionError as exc:
+        console.print(f"[red]Cannot start:[/red] {exc}", highlight=False)
+        console.print(
+            "See docs/ENCRYPTION.md. The key belongs in the environment of "
+            "this command (or in .env in this directory)."
+        )
+        raise typer.Exit(code=1) from exc
+
+    if _DOTENV_LOADED:
+        console.print(f"Settings read from .env: {', '.join(_DOTENV_LOADED)}")
 
     console.print(
         f"[green]Starting NullTrace AI dashboard[/green] on "
@@ -349,7 +462,7 @@ def targets() -> None:
     """List the Demo Target Lab scenarios (all synthetic, all offline)."""
 
     table = Table(title="NullTrace AI — Demo Target Lab (synthetic)")
-    table.add_column("ID")
+    table.add_column("ID", overflow="fold")
     table.add_column("Name")
     table.add_column("Simulated model")
     table.add_column("Profile")
@@ -517,6 +630,7 @@ def assess(
     markdown_output: Path | None = ASSESS_MARKDOWN_OPTION,
     sarif_output: Path | None = SARIF_OUTPUT_OPTION,
     junit_output: Path | None = JUNIT_OUTPUT_OPTION,
+    html_output: Path | None = HTML_OUTPUT_OPTION,
     fail_on: str | None = typer.Option(
         None,
         "--fail-on",
@@ -663,8 +777,13 @@ def assess(
         raise typer.BadParameter("--mode must be 'mock', 'demo', or 'api'.")
 
     _write_report(report, output, markdown_output)
-    _write_exports(report, sarif_output, junit_output, artifact_uri)
+    _write_exports(report, sarif_output, junit_output, artifact_uri, html_output)
     _print_summary(report)
+
+    if report.assessment_status == "failed":
+        # Whatever --fail-on says: nothing was tested.
+        raise typer.Exit(code=3)
+
     _apply_gate(report, fail_on)
 
 
@@ -727,6 +846,16 @@ def ping(
 
     _describe_target(adapter)
 
+    key_env = config.api_key_env
+    key_missing = bool(key_env) and not os.getenv(str(key_env))
+
+    if key_missing:
+        console.print(
+            f"[yellow]The credential variable {key_env} is not set[/yellow] in "
+            "this shell, so a request would be refused. Set it (export "
+            f"{key_env}=…, or put it in .env) before running an assessment."
+        )
+
     if not allow_network:
         console.print(
             "Target definition is valid. No request was sent; add "
@@ -750,16 +879,13 @@ def report(
     output_format: str = typer.Option(
         "markdown",
         "--format",
-        help="Output format: markdown or summary.",
+        help="Output format: markdown, html, sarif, junit or summary.",
     ),
+    output: Path | None = REPORT_OUTPUT_OPTION,
 ) -> None:
-    """Render a JSON report as Markdown or a short summary."""
+    """Render a JSON report as Markdown, HTML, SARIF, JUnit or a summary."""
 
     data = _load_report(path)
-
-    if output_format == "markdown":
-        console.print(to_markdown(data))
-        return
 
     if output_format == "summary":
         summary = data["summary"]
@@ -771,7 +897,28 @@ def report(
         console.print(f"By severity: {summary['findings_by_severity']}")
         return
 
-    raise typer.BadParameter("--format must be 'markdown' or 'summary'.")
+    writers = {
+        "markdown": to_markdown,
+        "html": to_html,
+        "sarif": to_sarif_json,
+        "junit": to_junit,
+    }
+
+    if output_format not in writers:
+        raise typer.BadParameter(
+            "--format must be one of: markdown, html, sarif, junit, summary."
+        )
+
+    text = writers[output_format](data)
+
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(text, encoding="utf-8")
+        console.print(f"[green]{output_format} report written to {output}[/green]")
+        return
+
+    # As it is: no line wrapping or markup handling in a document.
+    typer.echo(text, nl=False)
 
 
 @app.command()
@@ -796,7 +943,7 @@ def findings(
         return
 
     table = Table(title=f"Findings — {data['assessment_id']}")
-    table.add_column("ID")
+    table.add_column("ID", overflow="fold")
     table.add_column("Severity")
     table.add_column("Confidence")
     table.add_column("Validation")
@@ -833,12 +980,11 @@ def user_add(
     ),
     db_path: Path = USER_DB_OPTION,
     password: str = typer.Option(
-        ...,
+        "",
         "--password",
-        prompt=True,
-        hide_input=True,
-        confirmation_prompt=True,
-        help="Password (min 8 chars). Prompted securely if omitted.",
+        help="Leave this out: the password is then asked for without being "
+        "shown or kept in shell history. For scripts, set "
+        "NULLTRACE_NEW_USER_PASSWORD instead.",
     ),
 ) -> None:
     """Create a web-platform user (use once to bootstrap the first admin).
@@ -848,6 +994,20 @@ def user_add(
     """
 
     from nulltrace.web.service import AssessmentService, ServiceError
+
+    password = password or os.getenv("NULLTRACE_NEW_USER_PASSWORD", "")
+
+    if not password:
+        import sys
+
+        if not sys.stdin.isatty():
+            raise typer.BadParameter(
+                "No terminal to ask for the password. Set "
+                "NULLTRACE_NEW_USER_PASSWORD for this command."
+            )
+        password = typer.prompt(
+            "Password", hide_input=True, confirmation_prompt=True
+        )
 
     service = AssessmentService(db_path)
     first = service.setup_mode()
@@ -1066,6 +1226,51 @@ def validate_target(
         )
 
     console.print("No network request was made during validation.")
+
+
+@app.command()
+def backup(
+    destination: Path = BACKUP_DESTINATION,
+    db_path: Path = USER_DB_OPTION,
+) -> None:
+    """Copy the dashboard database to a file, safely while the server runs.
+
+    The copy is consistent even if assessments are being written. Encrypted
+    values stay encrypted in it: keep the key with your other secrets, not
+    next to the copy.
+    """
+
+    import sqlite3
+
+    if not db_path.is_file():
+        raise typer.BadParameter(f"No database at {db_path}.")
+
+    if destination.exists():
+        raise typer.BadParameter(
+            f"{destination} already exists. Choose a new file name."
+        )
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    source = sqlite3.connect(db_path, timeout=30.0)
+    try:
+        target = sqlite3.connect(destination)
+        try:
+            source.backup(target)
+        finally:
+            target.close()
+    finally:
+        source.close()
+
+    console.print(
+        f"[green]Backup written to {destination}[/green] "
+        f"({destination.stat().st_size:,} bytes).",
+        highlight=False,
+    )
+    console.print(
+        "To restore: stop the server and put the file in place of the "
+        "database. Encrypted data in it needs the same "
+        "NULLTRACE_ENCRYPTION_KEY."
+    )
 
 
 def _load_report(path: Path) -> dict[str, Any]:

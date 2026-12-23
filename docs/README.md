@@ -15,8 +15,8 @@ documentation, grouped by audience.
 - **[DEMO_LAB.md](DEMO_LAB.md)** — the five synthetic Demo Target Lab
   scenarios and how to run them.
 - **[CLI.md](CLI.md)** — command-line reference.
-- **[DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md)** — local, Docker and
-  (future) production deployment.
+- **[DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md)** — local and Docker
+  deployment, settings, backups, and what a hosted installation needs.
 
 ## For developers
 
@@ -29,6 +29,7 @@ documentation, grouped by audience.
 - **[WEB.md](WEB.md)** — web platform (backend + dashboard) details.
 - **[ENCRYPTION.md](ENCRYPTION.md)** — encryption of stored data and the secrets vault for target API keys.
 - **[WORKSPACES.md](WORKSPACES.md)** — separate workspaces for customers and teams; how to run a customer engagement.
+- **[ACCOUNT_SECURITY.md](ACCOUNT_SECURITY.md)** — sign-in limits, password rules, two-step sign-in, request and run limits, and where each stops.
 - **[AI_CVE_CATALOGUE.md](AI_CVE_CATALOGUE.md)** — the bundled AI CVE
   reference catalogue: source, selection method, limits, how to refresh it.
 

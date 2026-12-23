@@ -46,16 +46,22 @@ For authorized client security engagements.
       was run live only against local Ollama models)
 - [ ] **Detector error rate on an independent labelled set** (only an
       in-sample figure exists)
-- [ ] **Rate limiting, CSRF/XSS hardening, session hardening**
+- [x] Sign-in attempt limits, API request limits, Content-Security-Policy,
+      two-step sign-in (0.7.0; in-process, see
+      [ACCOUNT_SECURITY.md](ACCOUNT_SECURITY.md))
+- [ ] **Session hardening** (token bound to nothing but its secrecy; kept
+      in browser session storage) and limits that survive a restart or
+      span several processes
 - [ ] **Independent external security review** of the transport and web
       platform
 
 ## Enterprise Deployment Release — **NOT MET (gaps listed)**
 
 For multi-tenant, internet-facing, SLA-backed deployment.
-- [ ] PostgreSQL backend + migrations + load testing + backup/restore
-      tooling
-- [ ] Organizations/projects, per-project RBAC, SSO/MFA, password reset
+- [ ] PostgreSQL backend + migrations + load testing (a `backup` command
+      exists since 0.7.0)
+- [ ] SSO, self-service password reset (workspaces, per-workspace roles
+      and two-step sign-in exist)
 - [ ] Dependency-vulnerability scanning in CI; SBOM
 - [ ] Horizontal scaling / background job durability
 - [ ] Completed and remediated independent external review
@@ -63,9 +69,11 @@ For multi-tenant, internet-facing, SLA-backed deployment.
 
 ## Current overall classification
 
-**Internal Production Release (local/trusted).** 0.6.0 does not change
-this classification: it makes real assistants testable, but adds no
-external validation or review. The product meets the
+**Internal Production Release (local/trusted).** 0.6.0 and 0.7.0 do not
+change this classification: 0.6.0 makes real assistants testable, and
+0.7.0 adds workspaces, encryption at rest, account protections and
+service limits, but neither adds external validation or review. The
+product meets the
 Research and Internal Production criteria with verifiable evidence. It
 does **not** yet meet Professional Engagement or Enterprise criteria;
 the unchecked boxes above are the exact gates, each tracked in

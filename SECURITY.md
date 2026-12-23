@@ -6,7 +6,8 @@ the security of NullTrace AI itself.
 ## Project maturity
 
 This is pre-1.0 software with **no production security SLA**. It is intended
-for **local / trusted single-tenant** use. It has **not** had an independent
+for **local use, a trusted team, or an operator-run installation for known
+customers**. It has **not** had an independent
 external security review, and no claim of external validation or
 enterprise-readiness is made. See
 [docs/SECURITY_REVIEW.md](docs/SECURITY_REVIEW.md) for the internal review and
@@ -38,12 +39,15 @@ actions and simulates all tool actions.
 
 ## Handling of secrets and data
 
-- API keys for assessment targets are referenced only by **environment
-  variable name** — never stored in the database, returned by any endpoint,
-  or written to logs — and are redacted from evidence.
+- API keys for assessment targets are either referenced by **environment
+  variable name** (nothing is stored) or kept in a workspace's **encrypted
+  vault**, bound to a host and never readable back. They are never returned
+  by any endpoint or written to logs, and are redacted from evidence.
 - The local SQLite database (`data/`), generated reports (`reports/`) and the
   academic report folder (`report/`) are **git-ignored** and must not be
   committed; they may contain assessment evidence or personal data.
-- Before deploying beyond localhost, add the controls listed in
-  [docs/SECURITY_REVIEW.md](docs/SECURITY_REVIEW.md) (rate limiting,
-  CSRF/XSS hardening, session hardening) and obtain an independent review.
+- Before deploying beyond localhost, follow
+  [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md) section 5 (TLS,
+  proxy setting, encryption key, bootstrap administrator), read the open
+  items in [docs/SECURITY_REVIEW.md](docs/SECURITY_REVIEW.md), and obtain
+  an independent review.

@@ -321,7 +321,7 @@ export function Landing() {
         <div className="hero-grid absolute inset-0" aria-hidden />
         <div className="relative shell pb-24 pt-20 text-center sm:pt-28 lg:pt-32">
           <p className="chip mx-auto border-violet-500/40 bg-violet-500/10 text-violet-300">
-            v0.6.0 · evidence-first · local-first
+            v0.7.0 · evidence-first · local-first
           </p>
           <h1 className="mx-auto mt-6 max-w-4xl text-4xl font-semibold leading-[1.1] tracking-tight sm:text-6xl">
             Secure the Intelligence{" "}

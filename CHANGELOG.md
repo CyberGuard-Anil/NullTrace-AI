@@ -1,6 +1,81 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 — unreleased
+
+Account security and service limits (docs/ACCOUNT_SECURITY.md).
+
+- Sign-in attempts are limited per username-and-address, per username and
+  per address. A place an account has signed in from before is held only
+  to its own limit, so guesses made elsewhere do not lock the owner out.
+- Password rules (8+ characters, not a common password, not containing
+  the username) for new and changed passwords. The bootstrap
+  administrator from the environment is exempt, so existing deployments
+  start as before.
+- Two-step sign-in with an authenticator app (TOTP) and eight single-use
+  recovery codes; `NULLTRACE_REQUIRE_MFA=admin|all` makes it mandatory.
+- Users can change their password. Administrators can change roles, reset
+  a password to a temporary one that must be changed at the next sign-in,
+  reset two-step sign-in, and delete users.
+- The first account of an installation is always an administrator, and can
+  be created in the browser.
+- API request limits per session and per address
+  (`NULLTRACE_RATE_LIMIT_PER_MINUTE`, `NULLTRACE_TRUSTED_PROXY_HOPS`), a
+  1 MiB request-body limit, and security headers including a
+  Content-Security-Policy.
+- Assessments against real assistants: at most 2 per workspace and 6 per
+  installation at once; a time limit (`NULLTRACE_MAX_RUN_MINUTES`); a
+  deadline for a whole answer; **cancel** from the dashboard; runs
+  interrupted by a restart are marked failed instead of staying "running".
+- The largest request budget of a run is 2,000 (was 500), enough for the
+  `deep` profile; the dashboard shows how many requests a profile needs
+  for the chosen assistant before the run starts.
+- Installation-wide events (workspaces created or deleted, sign-in
+  attempts for unknown names) are in a separate audit log that only
+  platform administrators can read.
+
+Reports.
+
+- New standalone HTML report: one file, no external resources, printable.
+- HTML and Markdown reports open with an executive summary (highest
+  severity, what to fix first), a coverage section (modules run and not
+  run, checks skipped and why) and a table against the OWASP Top 10 for
+  LLM Applications 2025. Rejected findings no longer count towards the
+  headline. Evidence notes are written in words.
+- The dashboard offers HTML, Markdown, JSON, SARIF and JUnit downloads.
+- CLI: `assess --html-output`; `report --format html|sarif|junit` and
+  `-o FILE`.
+- A report records who started a dashboard run.
+
+Fixed.
+
+- A run in which no check could be executed (missing key, unreachable
+  endpoint) was reported as "completed" with no findings. It is now
+  `failed`, the cause is shown, and the CLI exits with code 3.
+- A review note that began with the encryption prefix made its
+  workspace's findings unreadable.
+- Credentials echoed by an assistant in JSON-escaped, URL-encoded,
+  HTML-escaped or base64 form were not redacted.
+- The request-body limit could be bypassed with a chunked body.
+- A rejected request was answered with the rejected values.
+- A vault secret's host binding was not part of the encrypted record.
+  Existing secrets are re-sealed at the first start.
+- Deleting a workspace could remove the last platform administrator.
+- Very large or malformed assistant answers could fail to be stored;
+  stored evidence is now shortened to 19,000 characters.
+- CLI: `[markers]` was missing from a hint; identifiers were cut short in
+  tables; `serve` printed a traceback when the encryption key was missing.
+- Dashboard: several pages failed silently or lost their content when a
+  background refresh failed; dialogs were not usable by keyboard; a
+  viewer could open pages whose actions they could not use; the Reports
+  page scrolled sideways on a phone.
+
+Other.
+
+- CLI: `backup` copies the dashboard database while the server runs; the
+  `nulltrace` command reads `.env` from the working directory; `user-add`
+  asks for the password or takes it from `NULLTRACE_NEW_USER_PASSWORD`.
+- The docs no longer describe the web platform as having no
+  authentication, rate limiting or audit log.
 
 Workspaces: one installation can hold several customers or teams, each
 seeing only its own data. Guide: docs/WORKSPACES.md.

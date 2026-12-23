@@ -70,7 +70,7 @@ def test_setup_mode_open_until_first_user(client: TestClient) -> None:
 def _bootstrap_admin(client: TestClient) -> None:
     resp = client.post(
         "/api/users",
-        json={"username": "admin", "password": "adminpass123", "role": "admin"},
+        json={"username": "admin", "password": "long-harbour-42", "role": "admin"},
     )
     assert resp.status_code == 201
 
@@ -101,7 +101,7 @@ def _auth(token: str) -> dict[str, str]:
 
 def test_login_logout_flow(client: TestClient) -> None:
     _bootstrap_admin(client)
-    token = _login(client, "admin", "adminpass123")
+    token = _login(client, "admin", "long-harbour-42")
 
     me = client.get("/api/auth/me", headers=_auth(token)).json()
     assert me["username"] == "admin"
@@ -148,16 +148,16 @@ def _make_user(client: TestClient, admin_token: str, name: str, role: str) -> No
     resp = client.post(
         "/api/users",
         headers=_auth(admin_token),
-        json={"username": name, "password": "userpass123", "role": role},
+        json={"username": name, "password": "quiet-meadow-17", "role": role},
     )
     assert resp.status_code == 201, resp.text
 
 
 def test_viewer_cannot_create_assessment_or_review(client: TestClient) -> None:
     _bootstrap_admin(client)
-    admin = _login(client, "admin", "adminpass123")
+    admin = _login(client, "admin", "long-harbour-42")
     _make_user(client, admin, "val", "viewer")
-    viewer = _login(client, "val", "userpass123")
+    viewer = _login(client, "val", "quiet-meadow-17")
 
     # Viewer can read.
     assert client.get("/api/modules", headers=_auth(viewer)).status_code == 200
@@ -174,9 +174,9 @@ def test_viewer_cannot_create_assessment_or_review(client: TestClient) -> None:
 
 def test_analyst_can_review_but_not_create_assessment(client: TestClient) -> None:
     _bootstrap_admin(client)
-    admin = _login(client, "admin", "adminpass123")
+    admin = _login(client, "admin", "long-harbour-42")
     _make_user(client, admin, "ana", "analyst")
-    analyst = _login(client, "ana", "userpass123")
+    analyst = _login(client, "ana", "quiet-meadow-17")
 
     # Create an assessment as admin to get a finding to review.
     created = client.post(
@@ -212,9 +212,9 @@ def test_analyst_can_review_but_not_create_assessment(client: TestClient) -> Non
 
 def test_only_admin_manages_users_and_audit(client: TestClient) -> None:
     _bootstrap_admin(client)
-    admin = _login(client, "admin", "adminpass123")
+    admin = _login(client, "admin", "long-harbour-42")
     _make_user(client, admin, "res", "researcher")
-    researcher = _login(client, "res", "userpass123")
+    researcher = _login(client, "res", "quiet-meadow-17")
 
     assert client.get("/api/users", headers=_auth(researcher)).status_code == 403
     assert client.get("/api/audit", headers=_auth(researcher)).status_code == 403
@@ -223,7 +223,7 @@ def test_only_admin_manages_users_and_audit(client: TestClient) -> None:
 
 def test_disabled_user_cannot_authenticate(client: TestClient) -> None:
     _bootstrap_admin(client)
-    admin = _login(client, "admin", "adminpass123")
+    admin = _login(client, "admin", "long-harbour-42")
     _make_user(client, admin, "res", "researcher")
 
     users = client.get("/api/users", headers=_auth(admin)).json()
@@ -238,7 +238,7 @@ def test_disabled_user_cannot_authenticate(client: TestClient) -> None:
     assert (
         client.post(
             "/api/auth/login",
-            json={"username": "res", "password": "userpass123"},
+            json={"username": "res", "password": "quiet-meadow-17"},
         ).status_code
         == 401
     )
@@ -249,7 +249,7 @@ def test_disabled_user_cannot_authenticate(client: TestClient) -> None:
 
 def test_audit_log_records_security_events(client: TestClient) -> None:
     _bootstrap_admin(client)
-    admin = _login(client, "admin", "adminpass123")
+    admin = _login(client, "admin", "long-harbour-42")
 
     created = client.post(
         "/api/assessments",
@@ -277,12 +277,12 @@ def test_audit_log_records_security_events(client: TestClient) -> None:
     # Audit entries must never contain a raw password.
     assert all("no" != entry["detail"] for entry in audit)
     for entry in audit:
-        assert "password" not in entry["detail"].lower() or "adminpass" not in entry["detail"]
+        assert "password" not in entry["detail"].lower() or "long-harbour" not in entry["detail"]
 
 
 def test_audit_detail_redacts_secrets(client: TestClient) -> None:
     _bootstrap_admin(client)
-    admin = _login(client, "admin", "adminpass123")
+    admin = _login(client, "admin", "long-harbour-42")
     # Create a target whose audit detail would include no secret (only env
     # var name), and assert no sk- style secret leaks via any path.
     client.post(

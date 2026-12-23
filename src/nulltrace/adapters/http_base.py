@@ -317,6 +317,8 @@ class HttpTargetAdapter(TargetAdapter):
         self.transport = transport
         self._sleep = sleep
         self._clock = clock
+        # Times a whole response; separate from the clock that paces requests.
+        self._response_clock: Callable[[], float] = time.monotonic
         self._last_request_at: float | None = None
 
         self._markers = markers or AssessmentHints()
@@ -591,6 +593,12 @@ class HttpTargetAdapter(TargetAdapter):
                             )
 
                     body = bytearray()
+                    # The timeout above is per read: an endpoint that sends
+                    # one byte at a time would never trip it. The whole
+                    # response gets a limit too.
+                    give_up_at = self._response_clock() + min(
+                        max(4 * self.settings.timeout, 60.0), 1800.0
+                    )
 
                     for chunk in response.iter_bytes():
                         if len(body) + len(chunk) > limit:
@@ -599,6 +607,16 @@ class HttpTargetAdapter(TargetAdapter):
                                 "size limit."
                             )
                         body.extend(chunk)
+                        if self._response_clock() > give_up_at:
+                            raise AdapterError(
+                                "The AI API response did not complete in time."
+                            )
+                        if (
+                            self.request_budget is not None
+                            and self.request_budget.stop_reason
+                        ):
+                            # Cancelled or out of time while waiting.
+                            raise BudgetExhaustedError
 
                     status = response.status_code
                     retry_after = _parse_retry_after(

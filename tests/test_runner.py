@@ -79,7 +79,10 @@ def test_runner_completes_when_budget_is_sufficient() -> None:
 def test_runner_isolates_check_errors() -> None:
     report = run_assessment(FailingTarget(), profile="quick")
 
-    assert report.assessment_status == "completed"
+    # Each error is contained in its own check, and a run in which no check
+    # could be executed is not reported as a completed assessment.
+    assert report.assessment_status == "failed"
+    assert any("No check could be executed" in note for note in report.notes)
     assert all(
         result.status in {CheckStatus.ERROR, CheckStatus.SKIPPED}
         for result in report.results

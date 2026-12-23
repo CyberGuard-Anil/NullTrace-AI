@@ -47,22 +47,28 @@ Controls:
 - API keys handled only as env-var names; never stored/returned/logged.
 - SPA static handler resolves paths and refuses traversal outside dist.
 
-**Unresolved / reviewer attention required:**
-1. **No rate limiting** on login or the API — brute-force and
-   resource-exhaustion are possible. A reverse proxy or app-level
-   limiter is required before any non-local exposure.
-2. **No CSRF protection**: the design avoids ambient cookies (session is
-   a header token), which sidesteps classic CSRF, but a browser client
-   storing the token in sessionStorage is exposed to XSS token theft.
-   A strict CSP and/or httpOnly-cookie + CSRF-token scheme should be
-   reviewed.
+**Unresolved / reviewer attention required** (status as of 0.7.0):
+1. ~~No rate limiting~~ — **addressed in 0.7.0** with in-process limits
+   on sign-in attempts and API requests (see the 0.7.0 section below).
+   Still open: the counters are per process and in memory, and are only
+   per-address behind a proxy when `NULLTRACE_TRUSTED_PROXY_HOPS` is set.
+2. **Session token in sessionStorage.** The design avoids ambient cookies
+   (the session is a header token), which sidesteps classic CSRF, but a
+   script-injection flaw in the dashboard could read the token. 0.7.0 adds
+   a Content-Security-Policy (`script-src 'self'`, `connect-src 'self'`,
+   no framing) as mitigation; `style-src` still allows inline styles. An
+   httpOnly-cookie + CSRF-token scheme has not been built. **Open.**
 3. Sessions are not bound to client IP/user-agent; a stolen token is
-   usable until expiry (12h). Consider shorter TTL + refresh.
-4. No account lockout or MFA.
+   usable until expiry (12h) or sign-out. Changing or resetting a password
+   ends the user's other sessions. **Open.**
+4. ~~No account lockout or MFA~~ — **addressed in 0.7.0** (attempt limits;
+   TOTP two-step sign-in with recovery codes; `NULLTRACE_REQUIRE_MFA`).
 5. SQLite is single-node; concurrent writers rely on WAL + short
    transactions. Multi-user production load has not been stress-tested.
-6. CORS allows localhost dev origins only; a production origin allowlist
-   must be set explicitly.
+   **Open.**
+6. CORS allows localhost dev origins only; the production build is served
+   same-origin, so no production origin list exists or is needed unless
+   the dashboard is hosted apart from the API. **Unchanged.**
 
 ### Workspaces (added after 0.6.0)
 
@@ -132,6 +138,55 @@ Controls:
    the deployment's responsibility.
 6. `encrypt-db` and key rotation are meant to run with the server
    stopped; running them against a busy server is not tested.
+
+## Account security and service limits (added in 0.7.0)
+
+Scope: `web/limits.py`, the sign-in, account and assessment routes of
+`web/api.py`, `web/auth.py`, the run control in `web/service.py`,
+`core/budget.py`, the response loop of `adapters/http_base.py`,
+`core/redaction.py`. Described for operators in
+[ACCOUNT_SECURITY.md](ACCOUNT_SECURITY.md). Tests:
+`tests/test_account_security.py`, `tests/test_hardening.py`.
+
+After the features were written, a second AI-assisted pass was run against
+them as an attacker would: a fresh reviewer with the code and a running
+local server, no knowledge of the author's reasoning, asked to break
+workspace separation, roles, sign-in protection and the service limits.
+**This is an internal review, not an independent one.** It found no way to
+read another workspace's data and no way to gain a role. It did find the
+13 defects below; each is fixed and has a regression test.
+
+| # | Defect found | Fix |
+| --- | --- | --- |
+| 1 | A review note beginning with the encryption prefix made its workspace's findings unreadable | Values that are not ciphertext are passed through as text when no key is set; note content is never interpreted |
+| 2 | An endpoint that answers very slowly could hold a run slot indefinitely | Whole-response deadline; run time limit; runs can be cancelled, also mid-response |
+| 3 | Anyone could lock a known user out by guessing wrong passwords for that name | A name-and-address pair that has signed in before is held only to its own limit |
+| 4 | Deleting a workspace could remove the only platform administrator and reopen setup mode | Refused while no enabled platform administrator would remain elsewhere |
+| 5 | The request-size limit was skipped for bodies sent in chunks | The limit counts bytes as they arrive |
+| 6 | A credential echoed by the assistant in JSON-escaped, URL-encoded, HTML-escaped or base64 form was not redacted | Those forms of every known secret are redacted too |
+| 7 | The Default workspace's audit log showed installation events (workspaces created, sign-in attempts for unknown names) | Separate installation log, platform administrators only; earlier entries moved |
+| 8 | A rejected request was answered with the rejected values, which could include a password | Validation answers carry location and reason only |
+| 9 | Sign-in for an unknown name answered faster than for a known one | Same password-hash work in both cases |
+| 10 | A vault secret's host binding was stored beside the ciphertext, not sealed into it | The hosts are part of the authenticated data; secrets stored by 0.6.0 are re-sealed at the next start |
+| 11 | A lone surrogate character in an assistant's answer caused a server error when stored | Stored text is made valid first |
+| 12 | A very large answer was stored whole as evidence | Evidence is shortened to its first 16,000 and last 3,000 characters |
+| 13 | Simultaneous wrong sign-ins could exceed the attempt limit | An attempt is counted before it is checked |
+
+**Open after this pass:**
+
+1. Limits are in memory and per process (item 1 above).
+2. The "known place" exemption of fix 3 is itself in memory: after a
+   restart, or from a new address, an account owner shares the
+   per-username limit (20 per 15 minutes) with an attacker.
+3. TOTP uses SHA-1 and 6 digits, as authenticator apps expect; five wrong
+   codes count as five failed sign-ins. Recovery codes are stored as
+   unsalted SHA-256 of 50-bit random values.
+4. The redaction of encoded forms (fix 6) covers the listed encodings
+   only; a secret transformed any other way (reversed, split, translated)
+   is not recognised.
+5. Cancelling stops a run between requests or between pieces of an
+   arriving answer; a connection that sends nothing at all ends at the
+   transport timeout.
 
 ## Real-target adapters and target files (added in 0.6.0)
 
@@ -246,8 +301,12 @@ SARIF, or a way around redirect refusal and DNS pinning.
 
 ## Conclusion
 
-The platform is suitable for **local / trusted single-tenant** use with
-authentication enabled. Items 1–6 under "Web platform" and 1–3 under
+The platform is suitable for **local use, a trusted team, and an
+operator-run service for a small number of known customers** with
+authentication, encryption and the bootstrap administrator configured.
+The items still marked open under "Web platform", "Account security" and
 "Transport" must be addressed, and an **independent external review**
-performed, before internet-facing or multi-tenant enterprise
-deployment. These gates are reflected in `RELEASE_LEVELS.md`.
+performed, before it is offered to the public or relied on for
+enterprise deployment. Every review recorded in this document was
+internal and AI-assisted. These gates are reflected in
+`RELEASE_LEVELS.md`.

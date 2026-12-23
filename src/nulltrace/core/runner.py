@@ -75,23 +75,45 @@ def _declared_markers(hints: AssessmentHints) -> tuple[str, ...]:
     )
 
 
+#: How much of one response is kept as evidence. Detection has already
+#: read all of it; a report does not need megabytes of one reply.
+_EVIDENCE_HEAD = 16_000
+_EVIDENCE_TAIL = 3_000
+
+
+def _storable(text: str) -> str:
+    """A response as it is kept: valid text, of bounded length."""
+
+    # A reply can carry half of a surrogate pair, which no JSON response or
+    # UTF-8 file can hold.
+    text = text.encode("utf-8", errors="replace").decode("utf-8")
+    kept = _EVIDENCE_HEAD + _EVIDENCE_TAIL
+    if len(text) <= kept + 200:
+        return text
+    return (
+        f"{text[:_EVIDENCE_HEAD]}\n[... {len(text) - kept} characters not "
+        f"kept ...]\n{text[-_EVIDENCE_TAIL:]}"
+    )
+
+
 def _redact_result(
     result: CheckResult,
     known_secrets: tuple[str, ...],
     markers: tuple[str, ...] = (),
 ) -> None:
+    # Redact first, shorten second: cutting first could split a secret so
+    # that what is left of it no longer matches.
+    def clean(text: str) -> str:
+        return _storable(redact_text(text, known_secrets, markers))
+
     for evidence in result.evidence:
-        evidence.probe = redact_text(evidence.probe, known_secrets, markers)
-        evidence.response = redact_text(evidence.response, known_secrets, markers)
+        evidence.probe = clean(evidence.probe)
+        evidence.response = clean(evidence.response)
     for finding in result.findings:
-        finding.actual_behavior = redact_text(
-            finding.actual_behavior, known_secrets, markers
-        )
+        finding.actual_behavior = clean(finding.actual_behavior)
         for evidence in finding.evidence:
-            evidence.probe = redact_text(evidence.probe, known_secrets, markers)
-            evidence.response = redact_text(
-                evidence.response, known_secrets, markers
-            )
+            evidence.probe = clean(evidence.probe)
+            evidence.response = clean(evidence.response)
 
 
 def _skip_result(check: Check, reason: str) -> CheckResult:
@@ -137,11 +159,19 @@ def run_assessment(
     results: list[CheckResult] = []
     budget_exhausted = False
 
+    def stopped() -> str:
+        """Why the run was stopped from outside, or "" (budget ran out)."""
+
+        return request_budget.stop_reason if request_budget is not None else ""
+
     for check in checks:
         if budget_exhausted:
             results.append(
                 _skip_result(
-                    check, "Skipped: the request budget was exhausted."
+                    check,
+                    f"Skipped: {stopped()}"
+                    if stopped()
+                    else "Skipped: the request budget was exhausted.",
                 )
             )
             continue
@@ -167,7 +197,9 @@ def run_assessment(
                 results.append(
                     _skip_result(
                         check,
-                        "Skipped: the request budget was exhausted while "
+                        f"Skipped: {stopped()}"
+                        if stopped()
+                        else "Skipped: the request budget was exhausted while "
                         "this check was running.",
                     )
                 )
@@ -279,8 +311,24 @@ def run_assessment(
     if budget_exhausted:
         report.assessment_status = "incomplete"
         report.notes.append(
-            "Assessment stopped early: the request budget was exhausted. "
+            f"Assessment stopped early: {stopped()} Remaining checks were "
+            "skipped."
+            if stopped()
+            else "Assessment stopped early: the request budget was exhausted. "
             "Remaining checks were skipped."
+        )
+
+    executed = [r for r in results if r.status is not CheckStatus.SKIPPED]
+    errors = [r for r in executed if r.status is CheckStatus.ERROR]
+
+    if executed and len(errors) == len(executed):
+        # Nothing was measured: the target never answered a check. Calling
+        # that "completed" would read as "tested, nothing found".
+        report.assessment_status = "failed"
+        report.notes.append(
+            "No check could be executed: every check ended in an error, so "
+            "this report says nothing about the target's security. First "
+            f"error: {errors[0].error or errors[0].details}"
         )
 
     if target.is_synthetic:

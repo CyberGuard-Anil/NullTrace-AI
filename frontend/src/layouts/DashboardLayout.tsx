@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, NavLink, Outlet } from "react-router-dom";
 import {
   Boxes,
@@ -210,6 +210,22 @@ function ContextBanner() {
 function Shell() {
   const [mobileOpen, setMobileOpen] = useState(false);
 
+  // The drawer is a dialog: Escape closes it and the page behind it does
+  // not scroll.
+  useEffect(() => {
+    if (!mobileOpen) return undefined;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMobileOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.body.style.overflow = overflow;
+    };
+  }, [mobileOpen]);
+
   const footer = (
     <div className="border-t border-line px-5 py-4">
       <p className="text-[11px] leading-relaxed text-tx-3">
@@ -238,12 +254,18 @@ function Shell() {
 
       {/* Mobile drawer */}
       {mobileOpen ? (
-        <div className="fixed inset-0 z-40 lg:hidden">
+        <div
+          className="fixed inset-0 z-40 lg:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Navigation"
+        >
           <div
             className="absolute inset-0 bg-black/60"
+            aria-hidden
             onClick={() => setMobileOpen(false)}
           />
-          <aside className="absolute inset-y-0 left-0 flex w-64 flex-col border-r border-line bg-ink-900">
+          <aside className="absolute inset-y-0 left-0 flex w-64 max-w-[85vw] flex-col border-r border-line bg-ink-900">
             <div className="flex h-16 shrink-0 items-center justify-between border-b border-line px-5">
               <Logo to="/" />
               <button
@@ -251,6 +273,7 @@ function Shell() {
                 className="rounded-md p-1 text-tx-2 hover:bg-ink-700"
                 onClick={() => setMobileOpen(false)}
                 aria-label="Close navigation"
+                autoFocus
               >
                 <X className="h-5 w-5" />
               </button>
